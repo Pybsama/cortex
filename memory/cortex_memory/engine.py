@@ -355,17 +355,25 @@ class Engine:
 
     # -- status --------------------------------------------------------------------------------
 
-    def status(self, sources: Sequence[Mapping[str, Any]] = ()) -> dict:
-        """Answers before the model is loaded: joining the service never waits for it."""
-        from .qdrant_store import LOCAL_POINTS_MARK
-        loaded = self.ready.is_set() and not self.failure and self.indexer is not None
-        data: Dict[str, Any] = {
+    @property
+    def loaded(self) -> bool:
+        return self.ready.is_set() and not self.failure and self.indexer is not None
+
+    def brief(self) -> dict:
+        """What joining the service asks: no call to the store, which an index holds for long."""
+        return {
             "version": __version__, "api": API_VERSION, "instance": self.instance,
             "mode": "server" if self.server else "local", "model": self.model,
-            "model_state": "ready" if loaded else ("failed: " + self.failure if self.failure else "loading"),
-            "sparse": self.settings.sparse, "collections": [], "sources": [], "warnings": [],
-            "tasks": [t.view() for t in self.tasks.values() if t.state == "running"],
+            "model_state": "ready" if self.loaded else ("failed: " + self.failure if self.failure else "loading"),
+            "sparse": self.settings.sparse,
+            "tasks": [t.view() for t in list(self.tasks.values()) if t.state == "running"],
         }
+
+    def status(self, sources: Sequence[Mapping[str, Any]] = ()) -> dict:
+        """Answers before the model is loaded."""
+        from .qdrant_store import LOCAL_POINTS_MARK
+        loaded = self.loaded
+        data: Dict[str, Any] = {**self.brief(), "collections": [], "sources": [], "warnings": []}
         if self.store is None:
             return data
         infos = self.store.collections()

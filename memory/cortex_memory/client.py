@@ -5,6 +5,7 @@ answers. Checking, starting and waiting happen under an exclusive lock that the 
 ``service.lock`` and releases when its holder dies: of several commands started at once, one starts
 the service and the others join it. A ``service.json`` whose process is gone, or whose service does
 not answer ``status`` with its token and instance id, is stale: it is removed, and a service started.
+One whose service runs but is slow to answer is not: it holds the store, and none could replace it.
 
 With ``CORTEX_MEMORY_URL`` set, every command is that server's client, and nothing local starts.
 """
@@ -30,6 +31,8 @@ from .transport import opener
 
 START_TIMEOUT = 120.0
 POLL = 0.5
+PING_TIMEOUT = 5.0
+TIMEOUT = 408                             # a ClientError's status when a service is there, but slow
 
 
 class ClientError(Exception):
@@ -100,6 +103,8 @@ class Client:
             raise ClientError(error.code, message) from None
         except (urllib.error.URLError, OSError) as error:
             reason = getattr(error, "reason", error)
+            if isinstance(reason, TimeoutError):
+                raise ClientError(TIMEOUT, f"the service at {self.base} did not answer in {timeout:.0f} seconds") from None
             raise ClientError(0, f"the service at {self.base} does not answer: {reason}") from None
 
     def wait(self, task: Dict[str, Any], *, index: bool = False, echo=None) -> Dict[str, Any]:
@@ -143,10 +148,14 @@ def _alive(pid: int) -> bool:
 
 
 def _answers(record: Dict[str, Any]) -> Optional[Client]:
+    """The record's service, once it answered for it; a ``ClientError`` when it is there, but slow."""
     client = Client(f"http://127.0.0.1:{record.get('port')}", str(record.get("token", "")))
     try:
-        status = client.request("GET", "/v1/status", timeout=5.0)
-    except ClientError:
+        status = client.request("GET", "/v1/status?brief=1", timeout=PING_TIMEOUT)
+    except ClientError as error:
+        if error.status == TIMEOUT:
+            raise ClientError(TIMEOUT, f"the local service, process {record.get('pid')}, runs but did not answer in "
+                                       f"{PING_TIMEOUT:.0f} seconds: try again, or stop that process") from None
         return None
     return client if status.get("instance") == record.get("instance") else None
 
@@ -205,7 +214,8 @@ def local(settings: Settings) -> Client:
         while time.time() < deadline:
             record = _record(settings)
             if record and record.get("pid") == child.pid:
-                client = _answers(record)
+                with contextlib.suppress(ClientError):              # there, but slow: asked again
+                    client = _answers(record)
                 if client is not None:
                     return client
             if child.poll() is not None:

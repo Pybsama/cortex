@@ -149,6 +149,8 @@ def v1_routes(engine: Engine):
         return endpoint
 
     async def status(request):
+        if request.query_params.get("brief"):                 # here, not in a thread: searches may hold them all
+            return _json(200, engine.brief())
         data = await body_of(request) if request.method == "POST" else {}
         return _json(200, await anyio.to_thread.run_sync(lambda: engine.status(data.get("sources") or [])))
 

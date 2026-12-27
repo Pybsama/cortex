@@ -2,11 +2,13 @@
 commands, a stale record replaced, the relay, and every request without the token, with a foreign
 ``Host`` or with an ``Origin`` refused — on ``/mcp`` and ``/v1/`` alike."""
 
+import asyncio
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -186,6 +188,31 @@ if "serve" in sys.orig_argv:
         payload = payload.get("result", payload)
         self.assertEqual(payload["instance"], instance, payload)
         self.assertEqual(self.record()["instance"], instance)
+
+
+@requires_service
+class BriefStatusTest(unittest.TestCase):
+    def test_joining_waits_for_no_call_to_the_store(self):
+        from starlette.requests import Request
+
+        from cortex_memory.engine import Engine
+        from cortex_memory.service import v1_routes
+        with tempfile.TemporaryDirectory() as home:
+            engine = Engine(load(environ(Path(home))), server=False)
+            engine.open()
+            self.addCleanup(engine.close)
+            endpoint = next(r.endpoint for r in v1_routes(engine) if r.path == "/v1/status")
+            answers = []
+
+            def ask():
+                request = Request({"type": "http", "method": "GET", "headers": [], "query_string": b"brief=1"})
+                answers.append(json.loads(asyncio.run(endpoint(request)).body))
+            asking = threading.Thread(target=ask, daemon=True)
+            with engine.store_lock:                                    # as an index does, for minutes
+                asking.start()
+                asking.join(15)
+                self.assertFalse(asking.is_alive(), "the brief status waits for the store")
+            self.assertEqual(answers[0]["instance"], engine.instance)
 
 
 if __name__ == "__main__":
