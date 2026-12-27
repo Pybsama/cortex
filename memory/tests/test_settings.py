@@ -11,7 +11,7 @@ from unittest import mock
 import support  # noqa: F401 — the import path
 
 from cortex_memory import cli
-from cortex_memory.settings import SettingsError, load, model_settings
+from cortex_memory.settings import DEFAULT_MODEL, SettingsError, load, model_settings
 
 
 class SettingsTest(unittest.TestCase):
@@ -59,6 +59,15 @@ class SettingsTest(unittest.TestCase):
                                   ("CORTEX_MEMORY_SPARSE", "off", False), ("CORTEX_MEMORY_EMBEDDER_WINDOW", "64", False)):
             with self.subTest(name=name):
                 self.assertEqual(model_settings(load({name: value})) == recorded, same)
+        external = {"CORTEX_MEMORY_EMBEDDER": "openai-compatible", "CORTEX_MEMORY_EMBEDDER_URL": "https://e",
+                    "CORTEX_MEMORY_EMBEDDER_MODEL": "m"}
+        for given in ({}, {"CORTEX_MEMORY_EMBEDDER_MODEL": DEFAULT_MODEL}, external):
+            with self.subTest(given=given):
+                self.assertEqual(model_settings(load({**given, "CORTEX_MEMORY_EMBEDDER_WINDOW": "512"})),
+                                 recorded if given is not external else model_settings(load(external)))
+        other = {"CORTEX_MEMORY_EMBEDDER_MODEL": "hotchpotch/bekko-embedding-v1-a8m"}
+        for given in (other, {"CORTEX_MEMORY_QDRANT_URL": "http://q:6333"}, external):
+            self.assertNotEqual(model_settings(load(given)), recorded)
 
     def test_the_command_says_it_in_one_line(self):
         err = io.StringIO()

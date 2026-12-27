@@ -186,9 +186,15 @@ def client_embedder_settings(settings: Settings) -> Sequence[str]:
 
 
 def model_settings(settings: Settings) -> Dict[str, str]:
-    """What decides a service's vectors: the service records it, and a later command compares its own."""
-    return {attr: str(getattr(settings, attr) or "") for attr in EMBEDDER_SETTINGS
-            if attr not in ("embedder_timeout", "embedder_key_env")}
+    """What decides a service's vectors, and where they are: the service records it, and a later command
+    compares its own. A default given by its name is the default."""
+    found = {attr: str(getattr(settings, attr) or "") for attr in (*EMBEDDER_SETTINGS, "qdrant_url")
+             if attr not in ("embedder_timeout", "embedder_key_env")}
+    if settings.embedder == "local":
+        found["embedder_model"] = found["embedder_model"] or DEFAULT_MODEL
+    if settings.embedder == "openai-compatible" or found["embedder_model"] == DEFAULT_MODEL:
+        found["embedder_window"] = found["embedder_window"] or str(DEFAULT_WINDOW)
+    return found
 
 
 def with_home(settings: Settings, home: Path) -> Settings:

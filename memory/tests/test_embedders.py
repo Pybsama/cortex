@@ -7,6 +7,7 @@ run only when `CORTEX_MEMORY_TEST_MODELS` is set — they download hundreds of m
 
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -52,6 +53,8 @@ class _Endpoint(BaseHTTPRequestHandler):
             return 404
         if model == "bad":
             return 400
+        if model == "echo":
+            return 401
         if model == "four-at-most" and len(texts) > 4:
             return 413
         if model == "short-texts" and any(len(t) > 300 for t in texts):
@@ -70,6 +73,8 @@ class _Endpoint(BaseHTTPRequestHandler):
         status = self.refusal(body)
         if status:
             said = b'{"error":\n  "refused on purpose"}'
+            if status == 401:
+                said = f"no such key: {self.headers['Authorization']}\n{'word ' * 100}".encode()
             self.send_response(status)
             if status == 429:
                 self.send_header("Retry-After", "0")
@@ -86,6 +91,13 @@ class _Endpoint(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "100")
             self.end_headers()
             self.wfile.write(b"{")
+            self.close_connection = True
+            return
+        if body["model"] == "cut refusal":
+            self.send_response(500)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"no size\r\n")
             self.close_connection = True
             return
         if body["model"] == "moved":
@@ -246,7 +258,7 @@ class OpenAICompatibleTest(unittest.TestCase):
             OpenAICompatibleEmbedder("ftp://host", "m")
 
     def test_an_answer_that_is_no_http_is_an_embedder_error(self):
-        for model in ("garbage", "cut"):
+        for model in ("garbage", "cut", "cut refusal"):
             with self.subTest(model=model), self.assertRaises(EmbedderError):
                 self.make(model=model).embed_query("x")
 
@@ -292,6 +304,22 @@ class OpenAICompatibleTest(unittest.TestCase):
         with self.assertRaises(EmbedderError) as unreachable:
             OpenAICompatibleEmbedder("http://127.0.0.1:9", "m", key_env="CORTEX_TEST_EMBEDDER_KEY").embed_query("x")
         self.assertIn("refused", str(unreachable.exception), "why it failed is still said")
+
+    def test_what_the_endpoint_says_is_cut_and_never_the_key(self):
+        os.environ["CORTEX_TEST_EMBEDDER_KEY"] = "sk-SECRET"
+        with self.assertRaises(EmbedderError) as refused:
+            self.make(model="echo").embed_query("x")
+        said = str(refused.exception)
+        self.assertIn("401 (no such key: Bearer … word word", said)
+        self.assertNotIn("SECRET", said)
+        self.assertLess(len(said), 400)
+
+    def test_an_endpoint_that_cannot_be_reached_is_not_said_slow(self):
+        for reason in (TimeoutError("timed out"), socket.timeout("timed out")):
+            with mock.patch("urllib.request.OpenerDirector.open", side_effect=urllib.error.URLError(reason)) as asked, \
+                    self.assertRaisesRegex(EmbedderError, "could not be reached in 60 s: check its URL"):
+                self.make().embed_documents(["a"] * 20)
+            self.assertEqual(asked.call_count, 1)
 
     def test_a_url_holding_a_secret_is_refused_and_not_shown(self):
         for url in ("http://user:SECRET@host", "https://host/v1?key=SECRET", "htp://user:SECRET@host"):

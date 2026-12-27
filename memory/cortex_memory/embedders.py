@@ -354,7 +354,7 @@ class OpenAICompatibleEmbedder:
                 if error.code in self.BUSY and attempt < self.ATTEMPTS:
                     time.sleep(_wait(error.headers.get("Retry-After"), attempt))
                     continue
-                said = f"{self._endpoint} answered {error.code}{_excerpt(error)}"
+                said = f"{self._endpoint} answered {error.code}{_excerpt(error, self._key)}"
                 if error.code in (400, 413, 422):
                     raise _Refused(said) from None
                 check = "give the URL it redirects to" if 300 <= error.code < 400 else "check the model's name and the key"
@@ -362,8 +362,8 @@ class OpenAICompatibleEmbedder:
             except TimeoutError:
                 raise _TooSlow() from None
             except (OSError, http.client.HTTPException, ValueError) as error:      # URLError is an OSError
-                if isinstance(getattr(error, "reason", None), TimeoutError):
-                    raise _TooSlow() from None
+                if isinstance(getattr(error, "reason", None), TimeoutError):      # on the way there: no answer is slow
+                    raise EmbedderError(f"{self._endpoint} could not be reached in {self._timeout:g} s: check its URL") from None
                 raise EmbedderError(f"{self._endpoint} could not be read ({reason(error)}): check its URL") from None
         raise AssertionError("unreachable")                                  # pragma: no cover
 
@@ -426,10 +426,11 @@ def _wait(retry_after: Optional[str], attempt: int) -> float:
         return float(2 ** (attempt - 1))
 
 
-def _excerpt(error: urllib.error.HTTPError) -> str:
-    """The start of what the endpoint says of its refusal, on one line."""
+def _excerpt(error: urllib.error.HTTPError, key: str) -> str:
+    """The start of what the endpoint says of its refusal, on one line, without the key it may quote."""
     try:
         text = " ".join(error.read(2000).decode("utf-8", "replace").split())
-    except OSError:
+    except (OSError, http.client.HTTPException):                         # half an answer
         return ""
+    text = text.replace(key, "…") if key else text
     return f" ({text[:200]})" if text else ""

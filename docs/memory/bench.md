@@ -59,7 +59,8 @@ python3 -m cortex_memory.bench drift "multilingual-e5-large@512+bm25@french"   #
 CORTEX_MEMORY_TEST_MODELS=1 python3 -m unittest tests.test_embedders   # each model's window
 ```
 
-`decide` reads the file alone, and needs neither. `--t 0.82 0.83` names the cosines to cut at.
+`decide` reads the file alone, and needs neither; one made with `--holdout` is read with `--holdout`.
+`--t 0.82 0.83` names the cosines to cut at.
 
 The `memory-bench` workflow runs `models` and the windows' check by hand, on CI's runner, and keeps
 the numbers as an artifact.

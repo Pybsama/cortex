@@ -203,11 +203,15 @@ def _print_choice(results: Dict[str, dict], questions) -> None:
               f"| {row['have']} |")
 
 
-def cmd_decide(root: Path, file: Path, setup: str, ts: Optional[Sequence[float]]) -> int:
+def cmd_decide(root: Path, file: Path, setup: str, ts: Optional[Sequence[float]], holdout: bool = False) -> int:
     from . import sweep
-    questions = _load(root)[1]
+    name = "holdout.jsonl" if holdout else "gold.jsonl"
+    questions = _load(root, name)[1]
     results = json.loads(file.read_text(encoding="utf-8"))
-    rep = sweep.report(results, baselines(root), questions)
+    if any(not set(by_bucket(questions)["all"]) <= set(raw["recall10"]) for raw in results.values()):
+        print(f"{file} was not measured on every question of {name}", file=sys.stderr)
+        return 2
+    rep = sweep.report(results, baselines(root, name), questions)
     print("| Setup | fr-en | fr-fr + en-en | gate |\n|---|---|---|---|")
     for name, row in rep["gates"].items():
         print(f"| {name} | {_interval(row['fr-en'])} | {_interval(row['same-language'])} "
@@ -259,10 +263,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     models.add_argument("--json", type=Path)
     models.add_argument("--models", default=os.environ.get("CORTEX_MEMORY_MODELS"))
     models.add_argument("--only", nargs="*", default=[])
-    models.add_argument("--holdout", action="store_true", help="ask the held-out questions, not the gold set's")
     decide = sub.add_parser("decide")
     decide.add_argument("file", type=Path)
     decide.add_argument("--setup", default="", help="the setup to cut; default the best on recall@10")
+    for command in (models, decide):
+        command.add_argument("--holdout", action="store_true", help="the held-out questions, not the gold set's")
     drift = sub.add_parser("drift")
     drift.add_argument("setup")
     drift.add_argument("--models", default=os.environ.get("CORTEX_MEMORY_MODELS"))
@@ -278,7 +283,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "models":
         return cmd_models(ROOT, args.json, args.models, args.only, args.holdout)
     if args.command == "decide":
-        return cmd_decide(ROOT, args.file, args.setup, args.t)
+        return cmd_decide(ROOT, args.file, args.setup, args.t, args.holdout)
     if args.command == "drift":
         return cmd_drift(ROOT, args.setup, args.models, args.t)
     return cmd_answers(ROOT)

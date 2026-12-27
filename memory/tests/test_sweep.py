@@ -146,6 +146,14 @@ class DecideTest(unittest.TestCase):
             "| 0.5 | 3 | ≥ 3.00 and ≥ 0.8 × the best | 1.000 | 1.000 | 0.000 |"])
         dense = self.decide("--setup", "multilingual-e5-large@512")
         self.assertIn("p90: none", dense)
+        self.assertEqual({call.args[1:] for call in command._load.call_args_list}, {("gold.jsonl",)})
+        command._load.reset_mock()
+        self.decide("--holdout")
+        with tempfile.TemporaryDirectory() as tmp:
+            sweep.write_json(Path(tmp) / "r.json", results(self.questions[1:]))
+            code, _, errors = self.main("decide", Path(tmp) / "r.json", "--holdout")
+        self.assertEqual((code, errors), (2, f"{Path(tmp) / 'r.json'} was not measured on every question of holdout.jsonl\n"))
+        self.assertEqual({call.args[1:] for call in command._load.call_args_list}, {("holdout.jsonl",)})
         self.assertEqual(len([line for line in dense.splitlines() if line.startswith("| 0.")]), len(sweep.T_GRID))
 
     def test_a_file_with_no_dense_setup_gives_the_cut(self):
