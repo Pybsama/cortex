@@ -35,6 +35,11 @@ class IndexerTest(unittest.TestCase):
         self.assertEqual(collection_name("fastembed:intfloat/multilingual-e5-large"),
                          "cortex_documents__fastembed_intfloat_multilingual_e5_large")
 
+    def test_a_byte_order_mark_hides_no_heading(self):
+        self.indexer.index(SOURCE, tree({"docs/a.md": "\ufeff# A\n\nAlpha text."}))
+        (_, payload), = self.store.points(self.indexer.collection)
+        self.assertEqual((payload["heading"], payload["text"]), (["A"], "Alpha text."))
+
     def test_payload(self):
         self.indexer.index(SOURCE, tree(self.files))
         payloads = [p for _, p in self.store.points(self.indexer.collection)]

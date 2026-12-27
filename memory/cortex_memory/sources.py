@@ -53,9 +53,10 @@ _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def normalise_remote(url: str) -> Optional[str]:
-    """``host/path`` for a remote, or ``None`` when it names a local path.
+    """``host/path`` for a remote, or ``None`` when it names a local path, or holds a password that
+    cannot be told from the path: one with a ``/`` left as it is, whose ``@`` then falls in the path.
 
-    The scheme, the credentials, the port, a trailing ``/`` and a final ``.git`` are dropped; the
+    The scheme, the credentials, the port, a query, a trailing ``/`` and a final ``.git`` are dropped; the
     scp-like form ``git@host:org/repo`` reads as ``ssh://`` with the path after the colon; the host
     is lowercased, never the path. Known limits: a path's case is kept; a host whose SSH and HTTPS
     paths differ gives two sources; two servers on one host, on two ports, give one.
@@ -67,8 +68,9 @@ def normalise_remote(url: str) -> Optional[str]:
     if scheme:
         if scheme.group(1).lower() == "file":
             return None
-        rest = scheme.group(2)
-        authority, _, path = rest.partition("/")
+        authority, _, path = re.split(r"[?#]", scheme.group(2))[0].partition("/")
+        if "@" in path:
+            return None
     else:
         scp = _SCP.match(url)
         if not scp:
@@ -198,7 +200,7 @@ class Tree:
         return self._read(path)
 
     def text(self, path: str) -> str:
-        return self.read(path).decode("utf-8", errors="replace")
+        return self.read(path).decode("utf-8-sig", errors="replace")      # a byte order mark is no text
 
     def has(self, path: str) -> bool:
         return path in self._set

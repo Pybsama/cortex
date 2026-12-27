@@ -16,7 +16,7 @@ from typing import Dict, List, Tuple
 Key = Tuple[str, Tuple[str, ...], int]          # path, heading path, occurrence
 
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
-_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(.*)$")
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ def split_sections(path: str, text: str, cls: str = "docs") -> List[Section]:
             marker = fenced.group(1)
             if fence is None:
                 fence = marker[0] * len(marker)
-            elif marker.startswith(fence):
+            elif marker.startswith(fence) and not fenced.group(2):     # a closing fence names no language
                 fence = None
             lines.append(line)
             continue

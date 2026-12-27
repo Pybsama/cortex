@@ -37,6 +37,10 @@ class SplitTest(unittest.TestCase):
         self.assertEqual([s.heading for s in sections], [("A",), ("B",)])
         self.assertIn("# not a heading", sections[0].text)
 
+    def test_a_fence_that_names_a_language_closes_none(self):
+        text = "# A\n````\n```\n````python\n# not a heading\n````  \n# B\n"
+        self.assertEqual([s.heading for s in split_sections("f.md", text)], [("A",), ("B",)])
+
     def test_closing_hashes_are_dropped(self):
         self.assertEqual(split_sections("f.md", "## Title ##\nx")[0].heading, ("Title",))
 

@@ -37,9 +37,14 @@ class RemotesTest(unittest.TestCase):
         ("http://github.com/xod-labs/cortex", ONE),
         ("git://github.com/xod-labs/cortex.git", ONE),
         ("ssh://git@gitlab.example.org:2222/group/sub/repo.git", "gitlab.example.org/group/sub/repo"),
+        ("https://github.com/xod-labs/cortex.git?private_token=SECRET", ONE),
+        ("https://github.com/xod-labs/cortex/#SECRET", ONE),
     ]
     LOCAL = ["/srv/git/cortex.git", "./cortex", "../cortex", "~/cortex", "file:///srv/git/cortex.git",
              "C:\\repos\\cortex", "C:/repos/cortex", ""]
+    #: A password with a "/" left as it is: what follows it is no path to name a source by.
+    UNREADABLE = ["https://user:SEC/RET@github.com/xod-labs/cortex", "https://SEC/RET@github.com/xod-labs/cortex",
+                  "https://user:S@EC/RET@github.com/xod-labs/cortex"]
 
     def test_every_form_is_one_source(self):
         for url, expected in self.MATRIX:
@@ -47,7 +52,7 @@ class RemotesTest(unittest.TestCase):
                 self.assertEqual(normalise_remote(url), expected)
 
     def test_a_local_path_is_no_remote(self):
-        for url in self.LOCAL:
+        for url in self.LOCAL + self.UNREADABLE:
             with self.subTest(url=url):
                 self.assertIsNone(normalise_remote(url))
 
