@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "core"))
 
 from cortex_core.vectors import InMemoryVectorStore                       # noqa: E402
 from cortex_memory.indexer import Indexer, collection_name                 # noqa: E402
-from cortex_memory.sources import Source, Tree, source_for, working_tree  # noqa: E402
+from cortex_memory.sources import Source, SourceError, Tree, source_for, working_tree  # noqa: E402
 from cortex_memory.testing import HashEmbedder, HashSparseEncoder         # noqa: E402
 
 SOURCE = Source("github.com/org/x", "git", "/x", "local:/x")
@@ -113,6 +113,16 @@ class IndexerTest(unittest.TestCase):
         report = self.indexer.index(SOURCE, tree(self.files), rebuild=True)
         self.assertEqual(report.unchanged, 0)
         self.assertEqual(self.ids(), before)
+
+    def test_a_rebuild_that_cannot_read_a_file_keeps_what_the_store_holds(self):
+        self.indexer.index(SOURCE, tree(self.files))
+        held = self.ids()
+
+        def fails(path):
+            raise SourceError(path)
+        with self.assertRaises(SourceError):
+            self.indexer.index(SOURCE, Tree(self.files, fails), rebuild=True)
+        self.assertEqual(self.ids(), held)
 
     def test_search_stays_in_its_sources_and_classes(self):
         other = Source("github.com/org/y", "git", "/y", "local:/y")

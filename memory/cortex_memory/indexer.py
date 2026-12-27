@@ -78,10 +78,10 @@ class Indexer:
         self.ensure()
         selection = select(tree, docs)
         report = Report(source.id, skipped=list(selection.skipped))
+        current = sections_of(tree, selection)             # before the delete: a file that cannot be read stops here
         if rebuild:
             self.store.delete(self.collection, where=source_filter(source))
         held = {} if rebuild else self.held(source)
-        current = sections_of(tree, selection)
 
         doomed: List[str] = []
         todo: List[Section] = []

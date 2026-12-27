@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -331,6 +332,71 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn(f"git -C {source.root} ls-files", str(failed.exception).replace(str(root), source.root))
         self.assertIn("index", said.stderr, "the command it names says why")
 
+    def test_a_repository_git_cannot_list_stops_no_other(self):
+        (self.root / "api" / ".git" / "index").write_bytes(b"garbage")
+        view = {p.source.id: p.source for p in project_sources(self.root, environ=self.env)}
+        self.assertIn("github.com/org/agents", view)
+        with self.assertRaises(SourceError):
+            working_tree(view["github.com/org/api"])
+
+    def test_a_repository_git_refuses_is_named_and_never_read_as_a_folder(self):
+        root = repo(Path(self.tmp.name) / "refused" / "api", "git@github.com:org/refused.git",
+                    {".gitignore": "/docs/private.md\n", "docs/a.md": "# A", "docs/private.md": "# Private"})
+        (root / ".git" / "config").write_text("[core", encoding="utf-8")              # or a folder of another user
+        found, = project_sources(root, environ=self.env)
+        self.assertTrue(found.source.refused)
+        with self.assertRaisesRegex(SourceError, f"cannot list the files of {re.escape(found.source.root)}"):
+            working_tree(found.source)
+        (root.parent / ".git").mkdir()                                                 # no repository: nothing in it
+        self.assertEqual(source_for(root.parent, self.env).kind, "local")
+        with mock.patch.dict(os.environ, PATH=""):
+            self.assertEqual(source_for(self.root / "api", self.env).kind, "local", "no git here")
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "every folder opens")
+    def test_a_folder_that_cannot_be_entered_stops_no_other(self):
+        root = Path(self.tmp.name) / "plain"
+        write(root, {"project-overview.md": "# Me", "data/x.md": "x"})
+        api = repo(root / "api", "git@github.com:org/locked.git", {"docs/a.md": "# A", "locked/b.md": "# B"})
+        locked = (root / "data", api / "locked")
+        try:
+            for folder in locked:
+                folder.chmod(0)
+            self.assertEqual(working_tree(project_sources(root, environ=self.env)[0].source).paths, ["project-overview.md"])
+            with self.assertRaisesRegex(SourceError, "locked/b.md cannot be read"):
+                working_tree(source_for(api, self.env))
+        finally:
+            for folder in locked:
+                folder.chmod(0o755)
+
+    def test_a_file_that_cannot_be_read_is_an_error_of_its_source(self):
+        source = source_for(self.root / "api", self.env)
+        for tree in (working_tree(source), commit_tree(source, "HEAD")):
+            with self.subTest(tree=tree), self.assertRaisesRegex(SourceError, "gone.md"):
+                tree.read("gone.md")
+        (self.root / "api" / "project-overview.md").write_bytes(b"<!-- @alias: caf\xe9 -->")      # Latin-1
+        (self.root / "cortex.local.toml").write_bytes(b"# caf\xe9")
+        self.assertTrue(project_sources(self.root, environ=self.env))
+
+    @unittest.skipUnless(sys.platform == "linux", "the other systems' names are text")
+    def test_a_name_that_is_not_utf_8_is_skipped_and_said(self):
+        name = os.fsdecode(b"caf\xe9.md")
+        root = repo(Path(self.tmp.name) / "latin", "git@github.com:org/latin.git", {".gitignore": "/agents\n"})
+        plain = Path(self.tmp.name) / "plain"
+        for folder in (root / "agents" / "roles", root / "docs", plain / "docs"):
+            write(folder, {name: "# A", "b.md": "# B"})
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "names")
+        service = repo(Path(self.tmp.name) / "services" / os.fsdecode(b"caf\xe9"), None, {"project-overview.md": "# S"}).parent
+        with self.assertLogs("cortex_memory.sources", "WARNING") as said:
+            self.assertEqual([p.source.root for p in project_sources(service, environ=self.env)], [service.as_posix()])
+        self.assertIn("caf? is not read", said.output[0])
+        source = source_for(root, self.env)
+        for tree, path in ((working_tree(source), "docs"), (commit_tree(source, "HEAD"), "docs"),
+                           (working_tree(local_source(root)), "agents/roles"), (working_tree(local_source(plain)), "docs")):
+            found = select(tree)
+            self.assertEqual([p for p, _ in found.files], [f"{path}/b.md"])
+            self.assertEqual([p for p, _ in found.skipped], [f"{path}/caf?.md"])
+
     @unittest.skipIf(os.name == "nt", "a link needs a privilege on Windows")
     def test_a_link_is_never_read(self):
         outside = Path(self.tmp.name) / "outside"
@@ -349,6 +415,8 @@ class WorkspaceTest(unittest.TestCase):
         os.symlink(outside / "sub", root / "docs/sub")
         self.assertEqual(dict(select(working_tree(source)).files), {"docs/a.md": "docs"})
         self.assertEqual(working_tree(local_source(root)).paths, [])
+        (root / "docs/a.md").unlink()                                  # still tracked
+        self.assertEqual(dict(select(working_tree(source)).files), {})
 
     def test_a_junction_is_never_read(self):
         """Real on Windows, played elsewhere: there `is_symlink` says no of one."""

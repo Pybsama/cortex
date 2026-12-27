@@ -113,7 +113,7 @@ def git(root: object, *args: str, **how) -> subprocess.CompletedProcess:
 
 def _git(root: Path, *args: str) -> Optional[str]:
     try:
-        done = git(root, *args, encoding="utf-8")
+        done = git(root, *args, encoding="utf-8", errors="surrogateescape")     # a name is bytes: `Tree` sorts them
     except OSError:
         return None
     return done.stdout if done.returncode == 0 else None
@@ -123,14 +123,14 @@ def repository_root(path: Path) -> Optional[Path]:
     """The top of the git repository holding ``path``, or ``None``: the nearest folder that holds a
     ``.git``. Git is asked of that one alone: it takes any folder laid out as a bare repository for
     one, and a project can commit such a folder, whose configuration names another or a command."""
-    start = (path if path.is_dir() else path.parent).resolve()
+    start = (path if os.path.isdir(path) else path.parent).resolve()
     top = next((p for p in (start, *start.parents)
                 if os.path.isfile(p / ".git") or os.path.lexists(p / ".git" / "HEAD")), None)
     try:
         inside = git(top, "rev-parse", "--is-inside-work-tree").stdout.strip() if top else b"false"
     except OSError:                                       # no git on this machine: every folder is a local one
         return None
-    return None if inside == b"false" else top            # nothing said: git refuses it
+    return None if inside == b"false" else top            # nothing said: git refuses it, see `Source.refused`
 
 
 def origin(root: Path) -> Optional[str]:
@@ -148,6 +148,12 @@ class Source:
     root: str                 # the checkout, store folder or folder the files are read from
     ref: str                  # locally "local:<checkout>"; "" for the store's spec; on a server, the branch
     spec_version: str = ""
+
+    @property
+    def refused(self) -> bool:
+        """A repository that git refuses to read — another user's, a broken configuration —: its folder
+        alone names it, and reading it says what git answers."""
+        return self.kind == "git" and self.id == self.root
 
     @property
     def pushable(self) -> bool:
@@ -203,21 +209,33 @@ def source_for(path: Path, environ: Mapping[str, str] = os.environ) -> Source:
     if version is not None:
         return Source(f"cortex-spec@{version}", "spec", _posix(path), f"local:{_posix(path)}", version)
     repo, name = _repository(path)
-    if repo is None or (path / SPEC_COPY).is_file():        # a copy of a checkout, which names no version
+    if repo is None or os.path.isfile(path / SPEC_COPY):        # a copy of a checkout, which names no version
         return local_source(path)
-    if name is None:
+    if name is None and _git(repo, "rev-parse", "--git-dir"):
         return local_source(repo)
+    name = name or _posix(repo)
     return Source(name, "git", _posix(repo), f"local:{_posix(repo)}")
 
 
 # -- trees: the files a source is read from ----------------------------------------------------
 
+def _is_text(name: str) -> bool:
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class Tree:
     """A source's files, as relative posix paths, and how to read one. A copy of the spec in it is
-    left out: it is a source of its own."""
+    left out: it is a source of its own. So is a name that is not UTF-8, which no point can hold:
+    ``unnamed`` lists them, to be said."""
 
     def __init__(self, paths: Iterable[str], read: Callable[[str], bytes]):
-        paths = set(paths)
+        listed = set(paths)
+        paths = {p for p in listed if _is_text(p)}
+        self.unnamed = sorted(p.encode("utf-8", "replace").decode() for p in listed - paths)
         copies = tuple(p[:-len(SPEC_COPY)] for p in paths if p.endswith("/" + SPEC_COPY))
         self.paths = sorted(p for p in paths if not p.startswith(copies))
         self._read = read
@@ -241,7 +259,7 @@ class Tree:
 
 def _is_link(path: Path) -> bool:
     """A symbolic link, or a junction of Windows: `cortex sync` makes one for `cortex/` in link mode."""
-    if path.is_symlink():
+    if os.path.islink(path):
         return True
     if hasattr(os.path, "isjunction"):                    # Python 3.12
         return os.path.isjunction(path)
@@ -260,7 +278,7 @@ def _walk(root: Path, skip_repositories: bool) -> List[str]:
             child = here / name
             if name in _SKIPPED_DIRS or _is_link(child):
                 continue
-            if skip_repositories and (child / ".git").exists():
+            if skip_repositories and os.path.exists(child / ".git"):
                 continue                      # a repository of its own: a source of its own
             keep.append(name)
         dirnames[:] = keep
@@ -277,14 +295,23 @@ _CASCADE = (*(f":(glob)**/{name}" for name in (*CONTEXT_FILES, SPEC_COPY)),
 
 def _unlinked(root: Path, paths: Iterable[str]) -> List[str]:
     """The files of ``paths`` that are neither a link nor behind one: a link may lead out of the
-    repository, and git holds its target's name, not its text."""
+    repository, and git holds its target's name, not its text. One that is there and cannot be reached
+    is an error: left out, it would leave the index."""
     links: Dict[Path, bool] = {root: False}
 
     def linked(path: Path) -> bool:
         if path not in links:
             links[path] = linked(path.parent) or _is_link(path)
         return links[path]
-    return [p for p in paths if not linked(root / p) and (root / p).is_file()]
+
+    def there(rel: str) -> bool:
+        try:
+            return stat.S_ISREG(os.stat(root / rel).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as error:
+            raise SourceError(f"{rel} cannot be read — {error.strerror or error}") from None
+    return [p for p in paths if not linked(root / p) and there(p)]
 
 
 def _listed(root: Path, *args: str) -> List[str]:
@@ -313,7 +340,14 @@ def working_tree(source: Source) -> Tree:
         paths = _ignored(root)
     else:
         paths = _walk(root, skip_repositories=source.kind == "local")
-    return Tree(paths, lambda rel: (root / rel).read_bytes())
+
+    def read(rel: str) -> bytes:
+        try:
+            return (root / rel).read_bytes()
+        except OSError as error:
+            raise SourceError(f"{rel} cannot be read — {error.strerror or error}") from None
+
+    return Tree(paths, read)
 
 
 def commit_tree(source: Source, commit: str) -> Tree:
@@ -326,7 +360,8 @@ def commit_tree(source: Source, commit: str) -> Tree:
 
     def read(rel: str) -> bytes:
         done = git(root, "show", f"{commit}:{rel}")
-        done.check_returncode()
+        if done.returncode:
+            raise SourceError(f"{source.id}: git cannot read {rel} of the commit {commit}")
         return done.stdout
 
     entries = (entry.split("\t", 1) for entry in listed.split("\0") if entry)
@@ -416,7 +451,7 @@ def select(tree: Tree, docs: Optional[Sequence[str]] = None) -> Selection:
         roots.add(".")
 
     classes: Dict[str, str] = {}
-    skipped: List[Tuple[str, str]] = []
+    skipped = [(p, "its name is not UTF-8, and is never read") for p in tree.unnamed if p.endswith(MARKDOWN)]
     for path in markdown:
         name = path.rsplit("/", 1)[-1]
         if name in CONTEXT_FILES:
@@ -458,7 +493,7 @@ _ALIAS = re.compile(r"<!--\s*@alias:\s*@?([^\s>]+)\s*-->")
 
 def _alias(service: Path) -> str:
     try:
-        first = (service / "project-overview.md").read_text(encoding="utf-8").splitlines()[:3]
+        first = (service / "project-overview.md").read_text(encoding="utf-8", errors="replace").splitlines()[:3]
     except OSError:
         first = []
     for line in first:
@@ -471,19 +506,19 @@ def _alias(service: Path) -> str:
 def _spec_folder(root: Path) -> Optional[Path]:
     try:
         spec = tomllib.loads((root / LOCAL_FILE).read_text(encoding="utf-8")).get("spec")
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):
         spec = None
     if isinstance(spec, str) and spec:
         folder = Path(spec) if Path(spec).is_absolute() else root / spec
-        return folder if folder.is_dir() else None
-    return root / "cortex" if (root / "cortex").is_dir() else None
+        return folder if os.path.isdir(folder) else None
+    return root / "cortex" if os.path.isdir(root / "cortex") else None
 
 
 def _walks_into(source: Source, folder: Path) -> bool:
     """Whether a local source's walk reads ``folder``: below its root, no repository between them."""
     root = Path(source.root)
     return source.kind == "local" and root in folder.parents and not any(
-        (at / ".git").exists() for at in (folder, *folder.parents) if root in at.parents)
+        os.path.exists(at / ".git") for at in (folder, *folder.parents) if root in at.parents)
 
 
 def project_sources(project_root: Path, extra: Sequence[Path] = (),
@@ -525,11 +560,14 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
         if source.kind == "local" and folder != root and _walks_into(root_source, folder.resolve()):
             source = root_source                  # in no repository, as the root it is in: read once
         add(source, own if own and source.kind == "local" else role, alias)
-        if source.kind != "git":
+        if source.kind != "git" or source.refused:
             return
         mine = local_source(Path(source.root))
         if source.root not in ignored:
-            ignored[source.root] = working_tree(mine).paths
+            try:
+                ignored[source.root] = working_tree(mine).paths
+            except SourceError:                   # said when the repository is read: the others are read all the same
+                ignored[source.root] = []
         inside = Path(os.path.relpath(folder.resolve(), source.root)).as_posix()
         if any(_under(path, inside) for path in ignored[source.root]):
             add(mine, own or role, alias)
@@ -548,7 +586,10 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
         add_folder(team, "team")
     for service in services(str(root), base_root=str(spec) if spec else None,
                             team_folder=str(team) if team_read else None):
-        add_folder(Path(service), "service", _alias(Path(service)))
+        if _is_text(service):
+            add_folder(Path(service), "service", _alias(Path(service)))
+        else:
+            log.warning("%s is not read: its name is not UTF-8", service.encode("utf-8", "replace").decode())
     for folder in extra:
         add(source_for(Path(folder).resolve(), environ), "docs")
     return [ProjectSource(s, tuple(r)) for s, r in roles.items()]
