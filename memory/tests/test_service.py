@@ -14,8 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from support import (ROOT, alive, command, environ, free_port, request, requires_service, stop, wait_until,  # noqa: F401
-                     write)
+from support import (ROOT, alive, command, environ, free_port, repository, request, requires_service, stop,
+                     wait_until, write)  # noqa: F401
 
 from cortex_memory import client
 from cortex_memory.settings import load
@@ -125,6 +125,26 @@ if "serve" in sys.orig_argv:
         done = subprocess.run(command("status"), cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=180)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_a_source_that_cannot_be_read_is_named_wherever_it_is_met(self):
+        write(self.project, {"cortex-memory.toml": 'docs = "x'})
+        other = repository(self.home.parent / "other", {"docs/other.md": "# Other\n\nRead all the same.\n"},
+                           origin="https://example.test/team/other.git")
+        self.env["CORTEX_MEMORY_SOURCES"] = str(other)
+        reason = f"{self.project.resolve().as_posix()}: cortex-memory.toml: "
+        for command_ in (["index"], ["search", "what answers"]):
+            done = self.run_cli(*command_, check=False)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(reason, done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+        rows = {row["id"]: row for row in self.status()["sources"]}
+        self.assertEqual(rows["example.test/team/other"]["docs"], 1, "the next source is indexed")
+        record = self.record()
+        source = {"id": self.project.resolve().as_posix(), "root": str(self.project), "ref": "local:x", "kind": "local"}
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "search", "arguments": {"query": "x", "sources": [source]}}}
+        _, answer = request(f"http://127.0.0.1:{record['port']}/mcp", method="POST", body=call, token=record["token"])
+        self.assertIn(reason, answer["result"]["content"][0]["text"])
+
     def test_a_server_s_tokens_make_no_server_of_the_local_service(self):
         token = self.home.parent / "token"
         token.write_text("index-token")
@@ -202,6 +222,7 @@ if "serve" in sys.orig_argv:
         self.assertEqual(data["api"], 1)
 
     def test_the_relay_joins_the_one_service(self):
+        write(self.project, {"cortex-memory.toml": 'docs = "x'})          # its search says why it fails
         instance = self.status()["instance"]
         from mcp.types import LATEST_PROTOCOL_VERSION
         messages = [
@@ -211,6 +232,8 @@ if "serve" in sys.orig_argv:
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
              "params": {"name": "status", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "search", "arguments": {"query": "x"}}},
         ]
         relay = subprocess.Popen(command("mcp"), cwd=self.project, env=self.env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -219,7 +242,7 @@ if "serve" in sys.orig_argv:
             for message in messages:
                 relay.stdin.write(json.dumps(message) + "\n")
                 relay.stdin.flush()
-            while not any(r.get("id") == 2 for r in replies):           # stdin open until the answer
+            while not {2, 3} <= {r.get("id") for r in replies}:         # stdin open until the answers
                 line = relay.stdout.readline()
                 if not line:
                     break
@@ -241,11 +264,52 @@ if "serve" in sys.orig_argv:
         payload = answer["result"].get("structuredContent") or json.loads(answer["result"]["content"][0]["text"])
         payload = payload.get("result", payload)
         self.assertEqual(payload["instance"], instance, payload)
+        failed = next(r for r in replies if r.get("id") == 3)
+        self.assertIn("cortex-memory.toml: ", failed["result"]["content"][0]["text"])
         self.assertEqual(self.record()["instance"], instance)
 
 
 @requires_service
-class BriefStatusTest(unittest.TestCase):
+class RouteTest(unittest.TestCase):
+    def test_a_failing_backend_answers_502_with_its_reason(self):
+        from starlette.requests import Request
+
+        from cortex_core.vectors import VectorStoreError
+        from cortex_memory.embedders import EmbedderError
+        from cortex_memory.service import v1_routes
+        engine = mock.Mock()
+        endpoint = next(r.endpoint for r in v1_routes(engine) if r.path == "/v1/drop-stale")
+        for failure in (VectorStoreError("the store is away"), EmbedderError("the embedder is away")):
+            engine.drop_stale.side_effect = failure
+            answer = asyncio.run(endpoint(Request({"type": "http", "method": "POST", "headers": []})))
+            self.assertEqual((answer.status_code, json.loads(answer.body)), (502, {"error": str(failure)}))
+
+    def test_a_model_that_did_not_load_is_the_backend_s_failure(self):
+        from cortex_memory import engine as module
+        from cortex_memory.embedders import EmbedderError
+        for server in (False, True):
+            with self.subTest(server=server), tempfile.TemporaryDirectory() as home:
+                engine = module.Engine(load(environ(Path(home))), server=server)
+                engine.open()
+                self.addCleanup(engine.close)
+                with mock.patch.object(module, "build_embedder", side_effect=EmbedderError("Connection refused")):
+                    engine.load()
+                    with self.assertRaisesRegex(EmbedderError, "failed to load.*Connection refused") as failed:
+                        engine.require()
+                self.assertEqual("`cortex-memory stop`" in str(failed.exception), not server)
+
+    def test_the_state_is_never_read_while_it_is_replaced(self):
+        from cortex_memory.engine import Engine
+        with tempfile.TemporaryDirectory() as home:
+            engine = Engine(load(environ(Path(home))), server=False)
+            reading = threading.Thread(target=engine.state, daemon=True)
+            with engine.lock:                                          # as whoever writes it holds
+                reading.start()
+                reading.join(0.2)
+                self.assertTrue(reading.is_alive())
+            reading.join(15)
+            self.assertFalse(reading.is_alive())
+
     def test_joining_waits_for_no_call_to_the_store(self):
         from starlette.requests import Request
 

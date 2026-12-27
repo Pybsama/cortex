@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from support import (command, environ, free_port, git, request, requires_service, stop, wait_until,  # noqa: F401
-                     with_remote, write)
+from support import (command, environ, free_port, git, repository, request, requires_service, stop,  # noqa: F401
+                     wait_until, with_remote, write)
 
 READ, INDEX = "read-token-0123456789", "index-token-0123456789"
 SOURCE = "example.test/team/repo"
@@ -207,6 +207,27 @@ class PushTest(ServerTest):
                     with self.assertRaises(ClientError):
                         self.push()
                 self.assertEqual(asked.count("/v1/push"), 3)
+
+    def test_a_source_that_cannot_be_read_does_not_stop_the_next(self):
+        other = repository(self.base / "other", {"docs/x.md": "# X\n\nx\n", "cortex-memory.toml": "nothing = 1\n"})
+        bare = self.base / "other.git"
+        git(other, "clone", "-q", "--bare", ".", str(bare))
+        git(other, "remote", "add", "origin", bare.as_uri())
+        spec = self.base / "spec"
+        write(spec, {"agents/roles/architect.md": "# Architect\n\nDraws the boxes.\n"})
+        from cortex_memory import cli, push
+        from cortex_memory.settings import load
+        from cortex_memory.sources import ProjectSource, Source
+        root = other.resolve().as_posix()
+        items = [ProjectSource(Source("example.test/other", "git", root, f"local:{root}"), ()),
+                 ProjectSource(Source("cortex-spec@9.9.9", "spec", spec.as_posix(), "", "9.9.9"), ())]
+        lines = []
+        settings = load({"CORTEX_MEMORY_URL": self.url, "CORTEX_MEMORY_TOKEN": READ, "CORTEX_MEMORY_INDEX_TOKEN": INDEX})
+        args = cli._parser().parse_args(["index"])
+        with mock.patch.object(push, "resolve", return_value=(self.base, items)), mock.patch.object(cli, "echo", lines.append):
+            self.assertEqual(cli.cmd_index(settings, args), 1)
+        self.assertIn("example.test/other: cortex-memory.toml: unknown key 'nothing'", "\n".join(lines))
+        self.assertIn("cortex-spec@9.9.9: pushing 9.9.9", "\n".join(lines))
 
     def test_a_section_sent_without_its_text_the_server_lacks_is_refused(self):
         body = {"source": {"id": SOURCE, "kind": "git", "ref": "main"}, "commit": "a" * 40, "expected": None,

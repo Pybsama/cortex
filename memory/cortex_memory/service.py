@@ -26,14 +26,22 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from cortex_core.vectors import VectorStoreError
+
+from . import __version__
+from .embedders import EmbedderError
 from .engine import API_VERSION, Engine, Refused, write_json
 from .settings import Settings
+from .sources import SourceError
 from .transport import loopback
 
 IDLE_STOP = 30 * 60.0                     # a local service stops after 30 minutes without a request
 DEFAULT_PORT = 6390                       # the image's
 #: The paths a read token opens: the MCP endpoint, and the reads the relay and the CLI make.
 READ_PATHS = ("/mcp", "/v1/search", "/v1/status")
+#: What the store or the embedder behind the service failed at: 502, with its message. A source the
+#: request names that cannot be read is the request's: 400.
+BACKENDS = (VectorStoreError, EmbedderError)
 
 
 def _json(status: int, body: Any):
@@ -97,6 +105,7 @@ def mcp_app(engine: Engine, *, hosts: Optional[List[str]]):
     """The MCP server, streamable HTTP at ``/mcp``. Nothing an agent sees writes."""
     import anyio
     from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
     from mcp.server.transport_security import TransportSecuritySettings
 
     from . import __version__
@@ -104,16 +113,22 @@ def mcp_app(engine: Engine, *, hosts: Optional[List[str]]):
     server = MCPServer("cortex-memory", version=__version__,
                        instructions="Search the spec, the team's layers, the services and the docs by meaning.")
 
+    async def answer(work) -> Any:
+        try:
+            return await anyio.to_thread.run_sync(work)
+        except (Refused, SourceError, *BACKENDS) as error:         # another error's text stays out of the answer
+            raise ToolError(str(error)) from None
+
     @server.tool(description="Search the indexed sources by meaning. `sources` names the sources to search "
                              "in — each {id, ref, root, kind, role, alias}; `classes` is cascade, docs or both.")
     async def search(query: str, sources: List[Dict[str, Any]], limit: int = 8,
                      classes: List[str] = []) -> Dict[str, Any]:     # noqa: B006 — a schema default
-        hits = await anyio.to_thread.run_sync(lambda: engine.search(query, sources, limit=limit, classes=classes))
+        hits = await answer(lambda: engine.search(query, sources, limit=limit, classes=classes))
         return {"hits": hits}
 
     @server.tool(description="The engine's version, model, and per source its points per class.")
     async def status(sources: List[Dict[str, Any]] = []) -> Dict[str, Any]:   # noqa: B006
-        return await anyio.to_thread.run_sync(lambda: engine.status(sources))
+        return await answer(lambda: engine.status(sources))
 
     # Set here, never left to the SDK's default, which differs between its server classes (§3.8).
     if hosts:
@@ -146,6 +161,10 @@ def v1_routes(engine: Engine):
                 return await work(request)
             except Refused as error:
                 return _json(error.status, {"error": str(error)})
+            except SourceError as error:
+                return _json(400, {"error": str(error)})
+            except BACKENDS as error:
+                return _json(502, {"error": str(error)})
         return endpoint
 
     async def status(request):
@@ -269,7 +288,7 @@ def serve(settings: Settings, *, host: str = "127.0.0.1", port: Optional[int] = 
     record = service_file(settings)
     if not server_mode:
         write_json(record, {"pid": os.getpid(), "port": bound, "token": token, "instance": engine.instance,
-                            "version": engine.status()["version"], "api": API_VERSION}, mode=0o600)
+                            "version": __version__, "api": API_VERSION}, mode=0o600)
     engine.load()
 
     def watch():

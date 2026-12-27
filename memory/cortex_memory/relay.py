@@ -9,19 +9,26 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .client import connect
+from .client import ClientError, connect
 from .settings import Settings
 
 
 def run(settings: Settings, cwd: Path) -> int:
     import anyio
     from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from . import __version__
     from .push import narrow, resolve, wire
 
     _, items = resolve(cwd, settings.sources)
     client = connect(settings)               # joins the service, or starts it, now: not at the first call
+
+    async def ask(path: str, body: Dict[str, Any], timeout: float) -> Any:
+        try:
+            return await anyio.to_thread.run_sync(lambda: client.request("POST", path, body, timeout=timeout))
+        except ClientError as error:
+            raise ToolError(str(error)) from None
 
     def sources(layers=(), services=()) -> List[Dict[str, Any]]:
         return [wire(i, settings.docs) for i in narrow(items, layers, services)]
@@ -35,12 +42,11 @@ def run(settings: Settings, cwd: Path) -> int:
     async def search(query: str, limit: int = 8, classes: List[str] = [], layers: List[str] = [],   # noqa: B006
                      services: List[str] = []) -> Dict[str, Any]:                                  # noqa: B006
         body = {"query": query, "limit": limit, "classes": classes, "sources": sources(layers, services)}
-        return await anyio.to_thread.run_sync(lambda: client.request("POST", "/v1/search", body, timeout=600.0))
+        return await ask("/v1/search", body, 600.0)
 
     @server.tool(description="The engine's version, model, and this project's sources with their points.")
     async def status() -> Dict[str, Any]:
-        return await anyio.to_thread.run_sync(
-            lambda: client.request("POST", "/v1/status", {"sources": sources()}))
+        return await ask("/v1/status", {"sources": sources()}, 60.0)
 
     server.run("stdio")
     return 0

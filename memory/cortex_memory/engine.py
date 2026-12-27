@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from cortex_core.vectors import Filter, Match, VectorStoreError
 
 from . import __version__
+from .embedders import EmbedderError
 from .indexer import Indexer, Listed, MissingText, Report, collection_name
 from .settings import DEFAULT_MODEL, DEFAULT_WINDOW, SPARSE_CHOICES, TESTING_EMBEDDER, Settings
 from .sources import Source, SourceError, working_tree
@@ -265,7 +266,8 @@ class Engine:
     def require(self) -> Indexer:
         self.ready.wait()
         if self.failure or self.indexer is None:
-            raise Refused(f"the model failed to load: {self.failure}")
+            again = "" if self.server else "; once that is put right, `cortex-memory stop`, and the next command loads it"
+            raise EmbedderError(f"the model failed to load — {self.failure}{again}")
         return self.indexer
 
     @property
@@ -279,7 +281,8 @@ class Engine:
         return self.settings.home / ("state.json" if self.server else "checkouts.json")
 
     def state(self) -> dict:
-        return read_json(self.state_file, {})
+        with self.lock:                                 # Windows replaces no file that another thread reads
+            return read_json(self.state_file, {})
 
     def held(self, source_id: str) -> Optional[dict]:
         """On a server, what it records of a source in the current collection."""
@@ -349,9 +352,15 @@ class Engine:
             recorded = self._recorded(source)
             if recorded:
                 docs = recorded["docs"]
-            report = self.require().index(source, working_tree(source), docs=docs)
+            report = self._index(source, docs)
             self.refreshed[key] = time.time()
             self._remember(None if recorded else source.root, source, role, alias, docs, report)
+
+    def _index(self, source: Source, docs: Optional[Sequence[str]], *, rebuild: bool = False) -> Report:
+        try:
+            return self.require().index(source, working_tree(source), docs=docs, rebuild=rebuild)
+        except SourceError as error:                           # of the project's sources, which one
+            raise SourceError(f"{source.id}: {error}") from None
 
     def _recorded(self, source: Source) -> Optional[dict]:
         """What ``checkouts.json`` holds of a checkout: the same in every project that names it."""
@@ -495,10 +504,15 @@ class Engine:
         task = Task(uuid.uuid4().hex, "index", total=len(resolved))
 
         def work(task: Task) -> None:
-            indexer = self.require()
+            self.require()
+            unread = []
             for source, role, alias in resolved:
                 with self.writing:
-                    report = indexer.index(source, working_tree(source), docs=docs, rebuild=rebuild)
+                    try:
+                        report = self._index(source, docs, rebuild=rebuild)
+                    except SourceError as error:               # the others are read all the same
+                        unread.append(str(error))
+                        continue
                     self.refreshed[(source.id, source.ref)] = time.time()
                     self._remember(project, source, role, alias, docs, report)
                 row = asdict(report)
@@ -511,6 +525,8 @@ class Engine:
                 entry = data.setdefault(project, {"sources": []})
                 entry["sources"] = [row for row in entry["sources"] if (row["id"], row["ref"]) in named]
                 write_json(self.state_file, data)
+            if unread:
+                raise SourceError("; ".join(unread))
         return self._start(task, work)
 
     def drop_stale(self) -> dict:

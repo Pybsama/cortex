@@ -13,6 +13,7 @@ With ``CORTEX_MEMORY_URL`` set, every command is that server's client, and nothi
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import subprocess
@@ -79,7 +80,10 @@ class Client:
         self.token = token
         self.index_token = index_token or token
         self.server = server
-        self._opener = opener(self.base)
+        try:
+            self._opener = opener(self.base)
+        except ValueError:                                       # an IPv6 address left open
+            raise ClientError(0, f"{self.base} is no URL of a cortex-memory service") from None
 
     def request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None, *,
                 index: bool = False, timeout: float = 60.0) -> Any:
@@ -96,7 +100,7 @@ class Client:
         except urllib.error.HTTPError as error:
             try:
                 message = json.loads(error.read().decode("utf-8")).get("error", error.reason)
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, OSError, http.client.HTTPException):     # a page, or half an answer
                 message = str(error.reason)
             if 300 <= error.code < 400:
                 message = f"{self.base} answered {error.code}: give CORTEX_MEMORY_URL the address it redirects to"
@@ -106,6 +110,8 @@ class Client:
             if isinstance(reason, TimeoutError):
                 raise ClientError(TIMEOUT, f"the service at {self.base} did not answer in {timeout:.0f} seconds") from None
             raise ClientError(0, f"the service at {self.base} does not answer: {reason}") from None
+        except (ValueError, http.client.HTTPException):          # a page, half an answer, a port that is none
+            raise ClientError(0, f"{self.base} does not answer as a cortex-memory service does") from None
 
     def wait(self, task: Dict[str, Any], *, index: bool = False, echo=None) -> Dict[str, Any]:
         """Follow a task until it ends — a push takes minutes, longer than a proxy waits (§3.4)."""

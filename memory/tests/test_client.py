@@ -112,6 +112,18 @@ class RequestTest(ServerCase):
         self.assertIn("redirects", str(caught.exception))
         self.assertEqual(elsewhere.asked, [])
 
+    def test_an_answer_that_is_no_service_s_is_one_line(self):
+        page, cut = self.server(body=b"<html>Welcome</html>"), self.server(headers={"Content-Length": "999"})
+        for base in (page.url, cut.url, "http://127.0.0.1:port"):
+            with self.subTest(base=base), self.assertRaisesRegex(ClientError, "as a cortex-memory service does"):
+                Client(base, "secret").request("GET", "/v1/status")
+        with self.assertRaisesRegex(ClientError, "is no URL"):
+            Client("http://[::1", "secret")
+        half = self.server(status=502, headers={"Content-Length": "999"})
+        with self.assertRaises(ClientError) as failed:
+            Client(half.url, "secret").request("GET", "/v1/status")
+        self.assertEqual(failed.exception.status, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

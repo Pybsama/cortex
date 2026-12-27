@@ -23,6 +23,7 @@ from . import __version__
 from .client import ClientError, connect
 from .engine import report_lines
 from .settings import SETTINGS, SettingsError, client_embedder_settings, load
+from .sources import SourceError
 
 LAYERS = ("spec", "team", "service", "developer", "docs")
 
@@ -94,7 +95,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                       "embedder is the server's — run `cortex-memory status` to see its model", file=sys.stderr)
                 return 2
         return {"index": cmd_index, "search": cmd_search, "status": cmd_status}[args.command](settings, args)
-    except ClientError as error:
+    except (ClientError, SourceError) as error:
         print(f"cortex-memory: {error}", file=sys.stderr)
         return 1
 
@@ -132,7 +133,7 @@ def cmd_index(settings, args) -> int:
         for item in items:
             try:
                 push_source(client, item.source, ref=settings.ref, echo=echo)
-            except ClientError as error:
+            except (ClientError, SourceError) as error:
                 echo(f"{item.source.id}: {error}")
                 failed += 1
         return 1 if failed else 0
