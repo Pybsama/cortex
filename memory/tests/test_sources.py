@@ -230,6 +230,21 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(source_for(root / "cortex", self.env).ref,
                                  f"local:{(root / 'cortex').resolve().as_posix()}", "its text is no other project's")
 
+    def test_a_folder_in_no_repository_is_read_with_the_root_s(self):
+        root = Path(self.tmp.name) / "plain"
+        write(root, {"project-overview.md": "# Me", "agents/roles/r.md": "# Role",
+                     "api/project-overview.md": "<!-- @alias: backend -->\n# API"})
+        repo(root / "web", None, {"project-overview.md": "# Web", "worker/project-overview.md": "# Worker"})
+        view = {p.source.id: (p.roles, sorted(dict(select(working_tree(p.source)).files)))
+                for p in project_sources(root, environ=self.env)}
+        path = root.resolve().as_posix()
+        self.assertEqual(view, {
+            path: ((("developer", ""), ("team", ""), ("service", "backend")),
+                   ["agents/roles/r.md", "api/project-overview.md", "project-overview.md"]),
+            f"{path}/web": ((("service", "web"), ("service", "worker")),
+                            ["project-overview.md", "worker/project-overview.md"]),
+        })
+
     def test_the_files_a_repository_ignores_are_the_developer_s(self):
         root = repo(Path(self.tmp.name) / "one", "git@github.com:org/ws.git", {
             ".gitignore": "/project-*.md\n/agents/\n/cortex/\n/tools/\nsvc/project-context.md\nnode_modules/\nbuild/\n",

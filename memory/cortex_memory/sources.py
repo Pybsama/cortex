@@ -415,6 +415,13 @@ def _spec_folder(root: Path) -> Optional[Path]:
     return root / "cortex" if (root / "cortex").is_dir() else None
 
 
+def _walks_into(source: Source, folder: Path) -> bool:
+    """Whether a local source's walk reads ``folder``: below its root, no repository between them."""
+    root = Path(source.root)
+    return source.kind == "local" and root in folder.parents and not any(
+        (at / ".git").exists() for at in (folder, *folder.parents) if root in at.parents)
+
+
 def project_sources(project_root: Path, extra: Sequence[Path] = (),
                     environ: Mapping[str, str] = os.environ) -> List[ProjectSource]:
     """The sources a project reads, each with its roles in it. ``extra`` — ``CORTEX_MEMORY_SOURCES``
@@ -434,6 +441,8 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
     def add_folder(folder: Path, role: str, alias: str = "", own: str = "") -> None:
         """A folder's source, and beside a repository's, the local one of what it ignores there."""
         source = source_for(folder, environ)
+        if source.kind == "local" and folder != root and _walks_into(root_source, folder.resolve()):
+            source = root_source                  # in no repository, as the root it is in: read once
         add(source, own if own and source.kind == "local" else role, alias)
         if source.kind != "git":
             return
@@ -444,6 +453,7 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
         if any(_under(path, inside) for path in ignored[source.root]):
             add(mine, own or role, alias)
 
+    root_source = source_for(root, environ)
     add_folder(root, "team", own="developer")
     spec = _spec_folder(root)
     if spec is not None:
