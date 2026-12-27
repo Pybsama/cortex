@@ -5,10 +5,11 @@
         The release gate's check, and its candidate twin: a distribution whose files changed since
         the previous release of the line — the highest X.Y.Z tag reachable from REF — while its
         version is one PyPI already holds fails, naming the files and the version to move.
-    distributions.py plan [--dev RUN]
-        What a publication does with each distribution: publish a version PyPI does not hold, or
-        compare the one it holds. With --dev, a version PyPI does not hold becomes X.Y.Z.devRUN,
-        for TestPyPI, and a component whose core moves requires that core exactly.
+    distributions.py plan --tag TAG --run RUN
+        What the publication of a release's tag does with each distribution: publish a version PyPI
+        does not hold, or compare the one it holds. The tag alone says which index: X.Y.Z goes to
+        PyPI, any other is a candidate, for TestPyPI, where a version PyPI does not hold becomes
+        X.Y.Z.devRUN, and a component whose core moves requires that core exactly.
     distributions.py set-versions PLAN.json
         Write the plan's versions into the pyproject.toml files, before building.
     distributions.py compare WHEEL --index URL
@@ -38,7 +39,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 PYPI = "https://pypi.org"
 TESTPYPI = "https://test.pypi.org"
-RELEASE_TAG = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+RELEASE_TAG = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 VERSION_LINE = re.compile(r'(?m)^version\s*=\s*"[^"]*"\s*$')
 
 
@@ -79,7 +80,7 @@ def version_at(root: Path, ref: str, dist: Distribution) -> Optional[str]:
 
 def previous_release(root: Path, ref: str) -> Optional[str]:
     """The highest X.Y.Z tag reachable from ``ref``: the previous release of its line."""
-    tags = [t for t in git(root, "tag", "--merged", ref).split() if RELEASE_TAG.match(t)]
+    tags = [t for t in git(root, "tag", "--merged", ref).split() if RELEASE_TAG.fullmatch(t)]
     return max(tags, key=lambda t: tuple(int(p) for p in t.split("."))) if tags else None
 
 
@@ -120,9 +121,10 @@ def check(root: Path, base: str, head: str, lookup: Callable[[str, str], Optiona
     return errors
 
 
-def plan(root: Path, *, dev: Optional[int] = None,
+def plan(root: Path, *, tag: str, run: int = 0,
          lookup: Callable[[str, str], Optional[dict]] = held) -> Dict[str, dict]:
     """Per distribution: its version, and whether it is published or held already."""
+    dev = None if RELEASE_TAG.fullmatch(tag) else run
     result: Dict[str, dict] = {}
     for dist in DISTRIBUTIONS:
         version = project((root / dist.pyproject).read_text(encoding="utf-8"))["version"]
@@ -134,6 +136,7 @@ def plan(root: Path, *, dev: Optional[int] = None,
     result["image_tag"] = f"{result[MEMORY.name]['publish']}-core{core['publish']}"
     major, minor = result[MEMORY.name]["version"].split(".")[:2]
     result["image_line"] = "" if dev is not None else f"{major}.{minor}"
+    result["index"] = PYPI if dev is None else TESTPYPI
     return result
 
 
@@ -182,7 +185,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     c.add_argument("--base", required=True)
     c.add_argument("--head", required=True)
     p = sub.add_parser("plan")
-    p.add_argument("--dev", type=int)
+    p.add_argument("--tag", required=True)
+    p.add_argument("--run", type=int, required=True)
     p.add_argument("--output", type=Path)
     s = sub.add_parser("set-versions")
     s.add_argument("plan", type=Path)
@@ -199,7 +203,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("The distributions' versions: every changed distribution moved its version.")
         return 1 if errors else 0
     if args.command == "plan":
-        chosen = plan(args.root, dev=args.dev)
+        chosen = plan(args.root, tag=args.tag, run=args.run)
         text = json.dumps(chosen, indent=2)
         print(text)
         if args.output:
@@ -211,6 +215,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 handle.write(f"memory-moved={str(chosen[MEMORY.name]['moved']).lower()}\n")
                 handle.write(f"image-tag={chosen['image_tag']}\n")
                 handle.write(f"image-line={chosen['image_line']}\n")
+                handle.write(f"index={chosen['index']}\n")
         return 0
     if args.command == "set-versions":
         set_versions(args.root, json.loads(args.plan.read_text(encoding="utf-8")))

@@ -4,6 +4,9 @@ name: memory publish
 # once its guard passed: nothing is published for a release the guard reports, nor for one never
 # published. It runs as the tag's commit has it, the `release` event's commit being the tag's.
 #
+# The tag says which: X.Y.Z is a release, any other a pre-release, whatever the release's own box
+# says — a box left unticked must not burn a version on PyPI, which never takes one twice.
+#
 # - A release publishes to PyPI each distribution whose version PyPI does not hold yet; one it
 #   holds is built again and compared by its RECORD — the paths and hashes inside —, and a version
 #   held with other contents fails the run. The image is pushed when the component's version or the
@@ -68,6 +71,7 @@ jobs:
       memory-moved: ${{ steps.plan.outputs.memory-moved }}
       image-tag: ${{ steps.plan.outputs.image-tag }}
       image-line: ${{ steps.plan.outputs.image-line }}
+      index: ${{ steps.plan.outputs.index }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,10 +82,9 @@ jobs:
       - name: Plan
         id: plan
         env:
-          PRERELEASE: ${{ github.event.release.prerelease }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [ "$PRERELEASE" = "true" ]; then dev="--dev $GITHUB_RUN_NUMBER"; else dev=""; fi
-          python3 .github/actions/distributions/distributions.py plan $dev --output "$RUNNER_TEMP/plan.json"
+          python3 .github/actions/distributions/distributions.py plan --tag "$TAG" --run "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/plan.json"
           python3 .github/actions/distributions/distributions.py set-versions "$RUNNER_TEMP/plan.json"
           cp "$RUNNER_TEMP/plan.json" plan.json
       # Reproducible: the tag's commit time, so that a wheel built again is compared by its RECORD.
@@ -92,15 +95,13 @@ jobs:
           python3 -m build --wheel --outdir dist/core core
           python3 -m build --wheel --outdir dist/memory memory
           ls -l dist/*
-      - name: What PyPI holds already
+      - name: What the index holds already
         env:
-          PRERELEASE: ${{ github.event.release.prerelease }}
+          INDEX: ${{ steps.plan.outputs.index }}
         run: |
-          index=https://pypi.org
-          [ "$PRERELEASE" = "true" ] && index=https://test.pypi.org
           mkdir -p publish
           for wheel in dist/core/*.whl dist/memory/*.whl; do
-            state=$(python3 .github/actions/distributions/distributions.py compare "$wheel" --index "$index")
+            state=$(python3 .github/actions/distributions/distributions.py compare "$wheel" --index "$INDEX")
             echo "$(basename "$wheel"): $state"
             [ "$state" = "absent" ] && cp "$wheel" publish/
           done
@@ -137,11 +138,11 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: publish/*.whl
-      - if: steps.any.outputs.count != '0' && !github.event.release.prerelease
+      - if: steps.any.outputs.count != '0' && needs.build.outputs.index == 'https://pypi.org'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: publish/
-      - if: steps.any.outputs.count != '0' && github.event.release.prerelease
+      - if: steps.any.outputs.count != '0' && needs.build.outputs.index == 'https://test.pypi.org'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: publish/

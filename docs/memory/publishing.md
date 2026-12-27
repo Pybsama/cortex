@@ -10,8 +10,11 @@ maintainer takes once, before the first publication. The rules are in
 |---|---|
 | A pull request into `main` or a line | The release gate refuses it when a distribution's files changed since the previous release of the line while its version is one PyPI already holds (`.github/actions/distributions/`). |
 | A candidate's run (`release.yml`) | The same check, on the `release/**` branch, before any draft. |
-| A release is published | `memory-publish.yml` waits for the release guard's run on the tag, then publishes to PyPI each version PyPI lacks. It compares a version PyPI already holds by its `RECORD`, and pushes the image when the component's or the core's version moved. |
-| A pre-release is published | The same, on TestPyPI: each moved distribution is published as `X.Y.Z.dev<run>`, and the image under the candidate's tag only. |
+| A release `X.Y.Z` is published | `memory-publish.yml` waits for the release guard's run on the tag, then publishes to PyPI each version this release moves. Run again, it compares those PyPI already holds by their `RECORD`; a version an earlier release published is left alone. It pushes the image, attests it, then tags it, unless its tag is there. |
+| A pre-release `X.Y.Z-rc.N` is published | The same, on TestPyPI: each moved distribution is published as `X.Y.Z.dev<run>`, and the image under the candidate's tag only. |
+
+**The tag alone chooses the index, never the release's *pre-release* box**: `X.Y.Z` goes to PyPI, box
+ticked or not, and PyPI never takes a version twice. Any other tag goes to TestPyPI.
 
 Wheels and the image are attested, and never attached to the release. A failed publication burns
 nothing: run the workflow again on the same tag, and it skips what is already there.

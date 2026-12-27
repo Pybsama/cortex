@@ -117,20 +117,50 @@ class PlanTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_a_release_publishes_what_pypi_lacks(self):
-        chosen = d.plan(self.root, lookup=pypi({("xodlabs-cortex-memory", "0.1.0")}))
+        chosen = d.plan(self.root, tag="1.12.0", run=41, lookup=pypi({("xodlabs-cortex-memory", "0.1.0")}))
         self.assertTrue(chosen["xodlabs-cortex-core"]["moved"])
         self.assertFalse(chosen["xodlabs-cortex-memory"]["moved"])
         self.assertEqual(chosen["image_tag"], "0.1.0-core0.2.0")
         self.assertEqual(chosen["image_line"], "0.1")
 
     def test_a_candidate_is_a_development_release_and_pins_a_moved_core(self):
-        chosen = d.plan(self.root, dev=41, lookup=pypi({("xodlabs-cortex-memory", "0.1.0")}))
+        chosen = d.plan(self.root, tag="1.12.0-rc.1", run=41, lookup=pypi({("xodlabs-cortex-memory", "0.1.0")}))
         self.assertEqual(chosen["xodlabs-cortex-core"]["publish"], "0.2.0.dev41")
         self.assertEqual(chosen["xodlabs-cortex-memory"]["publish"], "0.1.0")
         self.assertEqual(chosen["image_tag"], "0.1.0-core0.2.0.dev41")
         d.set_versions(self.root, chosen)
         self.assertIn('version = "0.2.0.dev41"', (self.root / "core/pyproject.toml").read_text())
         self.assertIn('"xodlabs-cortex-core==0.2.0.dev41"', (self.root / "memory/pyproject.toml").read_text())
+
+
+    def test_the_tag_alone_says_which_index(self):
+        for tag, index, version in (("1.12.0", d.PYPI, "0.2.0"), ("1.12.0-rc.1", d.TESTPYPI, "0.2.0.dev41"),
+                                    ("1.12.0-beta.2", d.TESTPYPI, "0.2.0.dev41"), ("v1.12.0", d.TESTPYPI, "0.2.0.dev41"),
+                                    ("1.12.0\n", d.TESTPYPI, "0.2.0.dev41")):
+            chosen = d.plan(self.root, tag=tag, run=41, lookup=pypi(set()))
+            self.assertEqual((chosen["index"], chosen["xodlabs-cortex-core"]["publish"]), (index, version), repr(tag))
+
+
+class WorkflowTest(unittest.TestCase):
+    """memory-publish.yml, read as text: the runner's Python has no YAML parser."""
+
+    def setUp(self):
+        self.text = (Path(__file__).resolve().parents[3] / "workflows" / "memory-publish.yml").read_text(encoding="utf-8")
+
+    def step(self, name):
+        return self.text.split(f"- name: {name}\n")[1].split("\n      - ")[0]
+
+    def test_the_release_s_box_decides_nothing(self):
+        self.assertNotIn("release.prerelease", self.text)
+        self.assertIn("TAG: ${{ github.event.release.tag_name }}", self.step("Plan"))
+        self.assertIn('plan --tag "$TAG" --run "$GITHUB_RUN_NUMBER"', self.step("Plan"))
+
+    def test_each_index_has_its_publication(self):
+        steps = [s for s in self.text.split("\n      - ") if "pypa/gh-action-pypi-publish@" in s]
+        self.assertEqual(len(steps), 2)
+        for index, legacy in ((d.PYPI, False), (d.TESTPYPI, True)):
+            step, = [s for s in steps if f"needs.build.outputs.index == '{index}'" in s]
+            self.assertEqual("repository-url: https://test.pypi.org/legacy/" in step, legacy)
 
 
 def wheel(files):
