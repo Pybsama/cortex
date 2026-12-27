@@ -175,6 +175,11 @@ if "serve" in sys.orig_argv:
         settings = load({"CORTEX_MEMORY_HOME": "data", "CORTEX_MEMORY_MODELS": "models"})
         self.assertEqual((settings.home, settings.models), (Path.cwd() / "data", str(Path.cwd() / "models")))
 
+    def test_a_command_s_flags_reach_the_service_it_starts(self):
+        self.run_cli("--embedder-window", "64", "--sparse", "off", "index")
+        model = self.status()["model"]
+        self.assertIn("64", model, "the window given as a flag, not the test embedder's own")
+
     def test_a_record_whose_process_is_gone_is_replaced(self):
         self.home.mkdir(parents=True)
         dead = subprocess.Popen(["true"] if os.name != "nt" else ["cmd", "/c", "exit"])

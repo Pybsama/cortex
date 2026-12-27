@@ -26,7 +26,7 @@ from typing import Any, Dict, Optional
 
 import cortex_core
 
-from .settings import SECRETS, Settings
+from .settings import SECRETS, SETTINGS, Settings
 from .sources import repository_root
 from .transport import opener
 
@@ -187,6 +187,10 @@ def _spawn(settings: Settings) -> subprocess.Popen:
     for name in SECRETS:                  # a server's tokens, which would make a server of the service
         env.pop(name, None)
         env.pop(f"{name}_FILE", None)
+    for attr, var, _, _ in SETTINGS:             # a flag of this command is a variable of its service
+        if attr in settings.explicit and attr not in ("home", "url"):
+            value = getattr(settings, attr)
+            env[var] = os.pathsep.join(value) if isinstance(value, list) else str(value)
     if settings.models:
         env["CORTEX_MEMORY_MODELS"] = settings.models
     # Neither run in the command's folder, a project's, nor reading its modules: -P keeps the
