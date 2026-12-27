@@ -231,6 +231,17 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(source_for(root / "cortex", self.env).ref,
                                  f"local:{(root / 'cortex').resolve().as_posix()}", "its text is no other project's")
 
+    def test_a_git_that_fails_is_an_error_not_an_empty_source(self):
+        root = repo(Path(self.tmp.name) / "broken", "git@github.com:org/broken.git", {"docs/a.md": "# A"})
+        source = source_for(root, self.env)
+        (root / ".git" / "index").write_bytes(b"garbage")
+        for one in (source, local_source(root)):
+            with self.subTest(one.kind), self.assertRaises(SourceError) as failed:
+                working_tree(one)
+        said = subprocess.run(["git", "-C", source.root, "ls-files"], capture_output=True, text=True)
+        self.assertIn(f"git -C {source.root} ls-files", str(failed.exception).replace(str(root), source.root))
+        self.assertIn("index", said.stderr, "the command it names says why")
+
     @unittest.skipIf(os.name == "nt", "a link needs a privilege on Windows")
     def test_a_link_is_never_read(self):
         outside = Path(self.tmp.name) / "outside"

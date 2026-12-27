@@ -259,11 +259,19 @@ def _unlinked(root: Path, paths: Iterable[str]) -> List[str]:
     return [p for p in paths if not linked(root / p) and (root / p).is_file()]
 
 
+def _listed(root: Path, *args: str) -> List[str]:
+    """The files ``git ls-files`` lists. One that fails is an error: read as none, it would empty the
+    source in the index."""
+    listed = _git(root, "ls-files", "-z", "--exclude-standard", *args)
+    if listed is None:
+        raise SourceError(f"git cannot list the files of {root}: `git -C {root} ls-files` says why")
+    return [p for p in listed.split("\0") if p]
+
+
 def _ignored(root: Path) -> List[str]:
     """The files of the cascade that the repository at ``root`` ignores, its dependency trees left out."""
-    listed = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *_CASCADE)
-    return _unlinked(root, (p for p in (listed or "").split("\0")
-                            if p and not _SKIPPED_DIRS.intersection(p.split("/"))))
+    listed = _listed(root, "--others", "--ignored", "--", *_CASCADE)
+    return _unlinked(root, (p for p in listed if not _SKIPPED_DIRS.intersection(p.split("/"))))
 
 
 def working_tree(source: Source) -> Tree:
@@ -272,8 +280,7 @@ def working_tree(source: Source) -> Tree:
     a source of its own, those of the cascade it ignores —; a spec's whole folder."""
     root = Path(source.root)
     if source.kind == "git":
-        listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-        paths = _unlinked(root, (p for p in (listed or "").split("\0") if p))
+        paths = _unlinked(root, _listed(root, "--cached", "--others"))
     elif source.kind == "local" and _repository(root)[1] is not None and not (root / SPEC_COPY).is_file():
         paths = _ignored(root)
     else:
