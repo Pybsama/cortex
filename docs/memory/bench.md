@@ -19,6 +19,8 @@ adds a line, and says why.
   that do not overlap, each question with a paraphrase, the sections that answer it, and a
   reference answer of a few lines. French questions on English text target only sections with no
   French rewrite. Questions whose answer the corpus does not hold sit outside the buckets.
+- **The held-out questions** — `memory/bench/holdout.jsonl`, same format and rules, smaller: they
+  confirm a choice made on the gold set, and never make one. A question used to choose moves out.
 - **Retrieval** — recall@5, recall@10 and MRR, per bucket and over every question with an answer.
   Hits are folded to their sections, so that a section counts once and a file the stem match
   returns counts as every section of it. A question's value is the mean over its two wordings, so
@@ -51,6 +53,7 @@ the models, gigabytes, into `CORTEX_MEMORY_MODELS` the first time:
 
 ```bash
 python3 -m cortex_memory.bench models --json results.json   # every setup, against BM25
+python3 -m cortex_memory.bench models --holdout --only NAME  # a setup, on the held-out questions
 python3 -m cortex_memory.bench decide results.json          # the default, hybrid, the sizes again, the cut
 python3 -m cortex_memory.bench drift "multilingual-e5-large@512+bm25@french"   # a second corpus beside it
 CORTEX_MEMORY_TEST_MODELS=1 python3 -m unittest tests.test_embedders   # each model's window
@@ -341,3 +344,184 @@ them — 600 sections, 658 chunks, 31% more points, none an answer.
   the number of points holding a sparse vector, not every point.
 - **qdrant does not match a boolean with an integer**, in memory as on a server, and its `MatchAny`
   takes no booleans: the backend writes one condition per value.
+
+### 2026-12-27 — the second bench, and a new default
+
+Phase 3 chose among the four multilingual models fastembed lists. The maintainer asked for a wider
+search: 2,772 embedding models of Hugging Face were listed, and 30 kept — text retrieval in French
+and English, a licence that lets the image carry them, up to about 1.3 billion parameters, originals
+rather than conversions. Same corpus and same gold set as phase 3, a window of 512 tokens, each model
+with the prompts its card gives.
+
+#### The 30 models
+
+Run on GitHub's runners with `sentence-transformers`, 32-bit floats, the engine's own chunker and
+store. Recall@10 over every question; the gate is the dense setup's.
+
+| Model | alone | + BM25 French | + BM25 English | fr-en, + BM25 French | gate, alone |
+|---|---|---|---|---|---|
+| MongoDB/voyage-4-nano | 0.899 | 0.922 | 0.908 | 0.800 | pass |
+| ibm-granite/granite-embedding-97m-multilingual-r2 | 0.783 | 0.913 | 0.905 | 0.733 | fail |
+| codefuse-ai/F2LLM-v2-0.6B | 0.804 | 0.908 | 0.899 | 0.733 | fail |
+| nomic-ai/nomic-embed-text-v2-moe | 0.870 | 0.906 | 0.901 | 0.750 | pass |
+| Snowflake/snowflake-arctic-embed-m-v2.0 | 0.875 | 0.903 | 0.901 | 0.733 | pass |
+| Snowflake/snowflake-arctic-embed-l-v2.0 | 0.858 | 0.901 | 0.896 | 0.733 | pass |
+| google/embeddinggemma-2 | 0.812 | 0.899 | 0.875 | 0.717 | pass |
+| perplexity-ai/pplx-embed-v1-0.6b | 0.901 | 0.898 | 0.898 | 0.717 | pass |
+| ibm-granite/granite-embedding-278m-multilingual | 0.826 | 0.898 | 0.885 | 0.717 | pass |
+| hotchpotch/bekko-embedding-v1-a25m | 0.812 | 0.896 | 0.872 | 0.667 | pass |
+| hotchpotch/bekko-embedding-v1-a8m | 0.780 | 0.896 | 0.870 | 0.683 | fail |
+| Octen/Octen-Embedding-0.6B | 0.800 | 0.894 | 0.882 | 0.733 | fail |
+| Qwen/Qwen3-Embedding-0.6B | 0.818 | 0.891 | 0.852 | 0.683 | pass |
+| ibm-granite/granite-embedding-107m-multilingual | 0.793 | 0.889 | 0.885 | 0.717 | pass |
+| ibm-granite/granite-embedding-311m-multilingual-r2 | 0.781 | 0.887 | 0.875 | 0.667 | fail |
+| hindsight-ai/hs-embed-1 | 0.825 | 0.884 | 0.851 | 0.650 | pass |
+| BAAI/bge-m3 | 0.844 | 0.878 | 0.903 | 0.733 | fail |
+| OrdalieTech/Solon-embeddings-large-0.1 | 0.825 | 0.877 | 0.872 | 0.683 | pass |
+| microsoft/harrier-oss-v1-0.6b | 0.811 | 0.877 | 0.769 | 0.683 | pass |
+| codefuse-ai/F2LLM-v2-80M | 0.747 | 0.872 | 0.875 | 0.750 | fail |
+| Lajavaness/bilingual-embedding-large | 0.681 | 0.872 | 0.714 | 0.617 | pass |
+| microsoft/harrier-oss-v1-270m | 0.752 | 0.865 | 0.771 | 0.600 | pass |
+| intfloat/multilingual-e5-base | 0.759 | 0.863 | 0.819 | 0.667 | pass |
+| intfloat/multilingual-e5-large | 0.800 | 0.863 | 0.830 | 0.633 | pass |
+| Alibaba-NLP/gte-multilingual-base | 0.759 | 0.849 | 0.826 | 0.633 | pass |
+| intfloat/multilingual-e5-large-instruct | 0.661 | 0.847 | 0.668 | 0.550 | pass |
+| sentence-transformers/LaBSE | 0.594 | 0.835 | 0.790 | 0.617 | fail |
+| HIT-TMG/KaLM-embedding-multilingual-mini-v1 | 0.630 | 0.826 | 0.634 | 0.567 | pass |
+| intfloat/multilingual-e5-small | 0.672 | 0.806 | 0.757 | 0.533 | pass |
+| mistralai/Mistral-Multimodal-Embed-1B | 0.092 | 0.538 | 0.451 | 0.250 | fail |
+
+- **On the gold set, e5-large is no longer first**: with BM25's French stemmer, voyage-4-nano is above it by
+  +0.059 [+0.030, +0.090] and granite-97m by +0.050 [+0.014, +0.085]. Between those two, +0.009
+  [−0.019, +0.038].
+- **Mistral-Multimodal-Embed-1B is out of its scope here**: its card targets images and videos. The
+  harness was checked: it computes the same vectors as the card's own code.
+
+#### The finalists, through the engine
+
+The engine's `FastEmbedDense`, ONNX, one model at a time on 8 cores of an x86-64 machine under WSL2;
+about 2,000 chunks. Memory is the process's peak.
+
+| Model | alone | + BM25 French | index | query, embedding alone | memory |
+|---|---|---|---|---|---|
+| granite-97m | 0.780 | 0.910 | 318 s | 12 ms | 2.1 GB |
+| bekko-a8m | 0.786 | 0.889 | 90 s | 4 ms | 1.4 GB |
+| voyage-4-nano | 0.894 | 0.918 | 1394 s | 55 ms | 5.7 GB |
+| e5-large | 0.807 | 0.866 | 2596 s | 79 ms | 3.7 GB |
+| granite-97m, 8 bits | 0.660 | 0.866 | 270 s | 8 ms | 1.9 GB |
+| voyage-4-nano, 8 bits | 0.898 | 0.915 | 1756 s | 220 ms | 5.0 GB |
+
+The 8-bit files are left out: granite's loses too much recall, voyage's is slower than the original.
+
+#### The held-out questions
+
+With 30 models compared on the same questions, the best may owe something to luck. 128 new questions,
+`memory/bench/holdout.jsonl`, were written from sections drawn at random — unused by the gold set, but
+for the French corpus, which has no other —, by a writer who saw no result. The rule was fixed before
+any model answered them: granite replaces e5-large if it passes the gate, and if granite − e5, both
+with BM25's French stemmer, has a mean above 0 and a lower bound above −0.05.
+
+| Model | Sparse | fr-fr | en-en | fr-en | identifiers | all r@10 | gate |
+|---|---|---|---|---|---|---|---|
+| granite-97m | alone | 0.800 | 0.931 | 0.854 | 0.738 | 0.824 | pass |
+| granite-97m | BM25 French | 0.975 | 0.914 | 0.681 | 0.919 | 0.859 | pass |
+| granite-97m | BM25 English | 0.975 | 0.966 | 0.792 | 0.884 | 0.891 | pass |
+| bekko-a8m | alone | 0.800 | 0.914 | 0.806 | 0.831 | 0.838 | pass |
+| bekko-a8m | BM25 French | 0.925 | 0.897 | 0.694 | 0.948 | 0.861 | pass |
+| bekko-a8m | BM25 English | 0.925 | 0.948 | 0.771 | 0.913 | 0.883 | pass |
+| voyage-4-nano | alone | 0.950 | 0.931 | 0.931 | 0.884 | 0.918 | pass |
+| voyage-4-nano | BM25 French | 1.000 | 0.931 | 0.708 | 0.971 | 0.893 | pass |
+| voyage-4-nano | BM25 English | 1.000 | 0.966 | 0.757 | 0.959 | 0.910 | pass |
+| e5-large | alone | 0.975 | 0.845 | 0.861 | 0.802 | 0.855 | pass |
+| e5-large | BM25 French | 1.000 | 0.914 | 0.708 | 0.942 | 0.879 | pass |
+| e5-large | BM25 English | 1.000 | 0.948 | 0.736 | 0.884 | 0.875 | pass |
+
+Recall@10 over every question, with BM25's French stemmer, paired bootstrap, 95%:
+
+| Difference | gold set | held out | both |
+|---|---|---|---|
+| granite-97m − e5-large | +0.043 [+0.010, +0.075] | −0.020 [−0.053, +0.012] | +0.014 [−0.010, +0.037] |
+| bekko-a8m − e5-large | +0.023 [−0.003, +0.050] | −0.018 [−0.051, +0.014] | +0.004 [−0.017, +0.024] |
+| voyage-4-nano − granite-97m | +0.009 [−0.019, +0.038] | +0.033 [+0.004, +0.066] | +0.020 [−0.001, +0.042] |
+| granite-97m − bekko-a8m | +0.021 [−0.014, +0.054] | −0.002 [−0.031, +0.027] | +0.010 [−0.012, +0.032] |
+
+#### What the numbers decide
+
+- **The default model is `granite-embedding-97m-multilingual-r2`, by IBM, with BM25's French
+  stemmer.** On the held-out questions it passes the gate — +0.597 [+0.458, +0.736] on French questions on English
+  text, +0.061 [+0.010, +0.122] on the same-language buckets —, but **it does not meet the rule**: granite − e5 is
+  −0.020 [−0.053, +0.012]. Its lead on the gold set is not confirmed, and over both sets the bench separates neither
+  from the other. The maintainer kept granite on 2026-12-27, knowing this: it indexes four to eight
+  times faster than e5-large — 5 minutes against 23 in one run, 43 in another —, answers six times
+  faster in less memory, and a company maintains it. It is to be judged in use.
+- **e5-large stays offered**, as do the two below: one setting changes the model.
+- **Hybrid stays on**: alone, granite fails the gate on the gold set.
+- **voyage-4-nano is offered for quality.** It is above granite on the held-out questions, for about
+  four times the indexing time and nearly three times the memory; its ONNX files are a community
+  conversion.
+- **bekko-a8m is offered for speed.** The bench cannot tell its recall from granite's, and it indexes
+  three and a half times faster. An individual publishes it: granite, which a company maintains, stays
+  the default.
+- **The stemmer is worth another look.** On the held-out questions, BM25's French stemmer lowers
+  granite's recall on French questions on English text, from 0.854 alone to 0.681; the English one, to
+  0.792. Over both sets, English − French is +0.012 [−0.007, +0.031]: nothing to change on that.
+- **`fastembed` is held below 0.10**, and the three models of this bench are pinned to a commit of
+  their repository: neither an update nor a new upload moves the vectors.
+
+#### The cut — §3.7, for granite
+
+granite with BM25's French stemmer on the gold set, as phase 3 did for e5. Its cosines sit in a narrow
+band too: p10 0.77, median 0.82, p90 0.86. The sparse scores' quantiles: p10 3.91, p25 5.88, median
+8.87, p75 12.37, p90 16.56.
+
+| t | r | s | precision | recall | no answer left empty |
+|---|---|---|---|---|---|
+| 0.82 | 0 | — | 0.107 | 0.814 | 0.125 |
+| 0.84 | 0 | — | 0.273 | 0.684 | 0.375 |
+| 0.85 | 0 | — | 0.383 | 0.568 | 0.750 |
+| 0.86 | 0 | — | 0.542 | 0.427 | 0.812 |
+| 0.87 | 0 | — | 0.665 | 0.335 | 0.875 |
+| 0.88 | 0 | — | 0.766 | 0.240 | 0.938 |
+| 0.84 | 3 | 8.87 | 0.128 | 0.856 | 0.000 |
+| 0.86 | 3 | 8.87 | 0.179 | 0.724 | 0.062 |
+| 0.88 | 3 | 8.87 | 0.213 | 0.653 | 0.062 |
+| 0.84 | 3 | 16.56 | 0.163 | 0.802 | 0.312 |
+| 0.86 | 3 | 16.56 | 0.304 | 0.644 | 0.688 |
+| 0.88 | 3 | 16.56 | 0.408 | 0.564 | 0.812 |
+| 0.86 | 3 | ≥ 8.87 and ≥ 0.5 × the best | 0.190 | 0.717 | 0.062 |
+| 0.86 | 3 | ≥ 8.87 and ≥ 0.8 × the best | 0.259 | 0.681 | 0.062 |
+
+**granite's cosine separates less well than e5's**: with 0.75 of the no-answer questions left empty,
+granite keeps 0.568 of the recall at a precision of 0.383; e5, with 0.875 of them, kept 0.500 at 0.624.
+#39, which sets the cut, starts from this table.
+
+**With a second corpus beside it**, as phase 3 did for e5 — here 646 chunks more, 32% —, recall@10
+stays at 0.910. At *t* 0.86, *r* 3, *s* 16.56, precision goes from 0.304 to 0.284, recall from 0.644
+to 0.656, and the no-answer questions left empty from 0.688 to 0.375 — e5's went from 0.688 to 0.438.
+At *s* ≥ 8.87 and ≥ 0.8 × the best: 0.253, 0.672 and 0.000. The sparse scores' p90 moves from 16.56 to
+18.04. An absolute *s* holds for one collection, whatever the model.
+
+#### An external embedder
+
+The engine's OpenAI-compatible client, over HTTP, against a server on the same machine; recall@10 with
+the client as phase 3 left it, then with each model's prefixes added.
+
+| Model | Prefixes | alone | + BM25 French | longest request |
+|---|---|---|---|---|
+| granite-97m | none exist | 0.788 | 0.915 | 11 s |
+| voyage-4-nano | not sent | 0.863 | 0.918 | 54 s |
+| voyage-4-nano | sent | 0.898 | 0.929 | 53 s |
+| e5-large | not sent | 0.800 | 0.887 | 88 s |
+| e5-large | sent | 0.806 | 0.878 | 88 s |
+
+- **Prefixes are worth sending**: +0.035 [+0.010, +0.061] for voyage alone; no difference shown with
+  BM25, nor for e5. Two settings now give them.
+- **Requests of 64 texts were too many for a slow server**: 20 of e5's 34 passed the 60 seconds. They
+  now start at 8 and follow the server's pace.
+- **Four characters a token was too few**: 37 of 2,154 chunks passed e5's window, up to 784 tokens. The
+  estimate now counts words, digits and signs. Over the corpus, no chunk passes 512 tokens with any of
+  the nine tokenizers tried — e5, granite, voyage, Qwen3, BGE-M3, EmbeddingGemma 2, Nomic v2, Mistral
+  and LaBSE —, for 7% more chunks.
+- **The new client, checked** against a server that refuses any text over e5's 512 tokens, with the
+  256 longest of the corpus's 2,358 chunks and e5's prefixes: 20 requests, none refused, 481 tokens at
+  most, and 15 seconds for the longest.
