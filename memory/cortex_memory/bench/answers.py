@@ -17,14 +17,17 @@ variable it names — never a flag:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from statistics import median
 from typing import Callable, Dict, List, Mapping, Sequence
 
+from ..transport import address, header_secret, opener, reason
 from .corpus import Key, Section
 from .gold import NO_ANSWER, Question
 from .retrievers import Retriever
@@ -50,19 +53,30 @@ class Settings:
         key_env = env["CORTEX_MEMORY_BENCH_KEY_ENV"]
         if not env.get(key_env):
             raise SystemExit(f"{key_env}, named by CORTEX_MEMORY_BENCH_KEY_ENV, holds no key")
-        return cls(env["CORTEX_MEMORY_BENCH_URL"].rstrip("/"), env[key_env],
-                   env["CORTEX_MEMORY_BENCH_ANSWERER"], env["CORTEX_MEMORY_BENCH_JUDGE"])
+        try:
+            url = address(env["CORTEX_MEMORY_BENCH_URL"], "CORTEX_MEMORY_BENCH_URL")
+            key = header_secret(env[key_env], f"${key_env}")
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+        return cls(url, key, env["CORTEX_MEMORY_BENCH_ANSWERER"], env["CORTEX_MEMORY_BENCH_JUDGE"])
 
 
 def http_chat(settings: Settings) -> Chat:
+    endpoint = opener(settings.url)
+
     def chat(model: str, system: str, user: str) -> str:
         body = json.dumps({"model": model, "temperature": 0,
                            "messages": [{"role": "system", "content": system},
                                         {"role": "user", "content": user}]}).encode()
         request = urllib.request.Request(settings.url + "/v1/chat/completions", data=body, headers={
             "Content-Type": "application/json", "Authorization": f"Bearer {settings.key}"})
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return json.load(response)["choices"][0]["message"]["content"]
+        try:
+            with endpoint.open(request, timeout=120) as response:
+                return json.load(response)["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as error:
+            raise SystemExit(f"the models' endpoint answered {error.code} to {model}") from None
+        except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError) as error:
+            raise SystemExit(f"the models' endpoint could not be read for {model} ({reason(error)})") from None
     return chat
 
 

@@ -2,11 +2,14 @@
 
 import io
 import json
+import os
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -226,7 +229,50 @@ class AnswersTest(unittest.TestCase):
                "CORTEX_MEMORY_BENCH_ANSWERER": "a", "CORTEX_MEMORY_BENCH_JUDGE": "j"}
         with self.assertRaises(SystemExit):
             answers.Settings.from_env(env)
-        self.assertEqual(answers.Settings.from_env({**env, "K": "secret"}).key, "secret")
+        self.assertEqual(answers.Settings.from_env({**env, "K": "secret\n"}).key, "secret")
+        with self.assertRaises(SystemExit) as refused:
+            answers.Settings.from_env({**env, "K": "secret\nsecond line"})
+        self.assertIn("$K", str(refused.exception))
+        self.assertNotIn("secret", str(refused.exception))
+        for url in ("https://x/?key=secret", "https://me:secret@x", "x:8080", "http://[::1", "https://x:secret"):
+            with self.subTest(url=url), self.assertRaises(SystemExit) as refused:
+                answers.Settings.from_env({**env, "K": "k", "CORTEX_MEMORY_BENCH_URL": url})
+            self.assertIn("CORTEX_MEMORY_BENCH_URL is http(s)://", str(refused.exception))
+            self.assertNotIn("secret", str(refused.exception))
+
+    def test_the_key_goes_to_the_endpoint_alone(self):
+        seen, elsewhere = [], []
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                elsewhere.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+
+            def do_POST(self):
+                model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+                seen.append(self.headers.get("Authorization"))
+                body = b'{"choices": [{"message": {"content": "4"}}]}' if model == "judge" else b"<html>"
+                self.send_response({"moved": 302, "refused": 401}.get(model, 200))
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}):
+            chat = answers.http_chat(answers.Settings(f"http://127.0.0.1:{server.server_address[1]}", "SECRET", "a", "judge"))
+        self.assertEqual(chat("judge", "s", "u"), "4")
+        for model, said in (("moved", "302"), ("refused", "401"), ("html", "JSONDecodeError")):
+            with self.subTest(model=model), self.assertRaises(SystemExit) as failed:
+                chat(model, "s", "u")
+            self.assertIn(said, str(failed.exception))
+        self.assertEqual((seen, elsewhere), (["Bearer SECRET"] * 4, []))
 
     def test_the_judge_keeps_the_median_of_three_runs(self):
         replies = iter(["4", "1", "3"])
