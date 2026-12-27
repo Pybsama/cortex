@@ -1,10 +1,13 @@
 """Phase 3's measurement: every setup on the gold set, the decisions of §3.6 and §3.9, the cut of §3.7.
 
     python -m cortex_memory.bench models [--models DIR] [--json FILE] [--only NAME …]
+    python -m cortex_memory.bench decide FILE [--setup NAME] [--t T …]
+    python -m cortex_memory.bench drift NAME [--models DIR] [--t T …]
 
-Needs `xodlabs-cortex-memory`'s dependencies — fastembed and qdrant-client — and downloads the
-models into DIR (`CORTEX_MEMORY_MODELS`) the first time. It runs by hand, or by the `memory-bench`
-workflow; CI's suite never does.
+`decide` reads the file `models` wrote, and needs nothing. The two others need `xodlabs-cortex-memory`'s
+dependencies — fastembed and qdrant-client — and download the models into DIR
+(`CORTEX_MEMORY_MODELS`) the first time. They run by hand, or by the `memory-bench` workflow; CI's
+suite never runs them.
 """
 
 from __future__ import annotations
@@ -209,6 +212,20 @@ def sparse_quantiles(raw: dict, questions: Sequence[Question]) -> List[float]:
     if not scores:
         return []
     return [scores[int(p * (len(scores) - 1))] for p in (0.1, 0.25, 0.5, 0.75, 0.9)]
+
+
+def cuts(raw: dict, questions: Sequence[Question], scores: Sequence[float],
+         ts: Sequence[float] = T_GRID) -> List[dict]:
+    """The cuts §3.7 compares, at each t: the cosine alone, then the first three sparse hits kept too
+    when they score the median of ``scores`` — ``sparse_quantiles``'s —, its p90, or the median and
+    half, then 0.8, of the query's best."""
+    rows = cut_curve(raw, questions, rs=(0,), ts=ts)
+    if scores:
+        median, p90 = scores[2], scores[4]
+        for s, relative in ((median, None), (p90, None), (median, 0.5), (median, 0.8)):
+            rows.extend({**row, "relative": relative}
+                        for row in cut_curve(raw, questions, rs=(3,), ss=(s,), relative=relative, ts=ts))
+    return rows
 
 
 # -- the report ----------------------------------------------------------------------------------

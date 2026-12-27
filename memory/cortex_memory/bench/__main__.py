@@ -5,6 +5,8 @@
     size                each bucket's size, from BM25's numbers, by simulating the gate's tests
     answers             the answers level — by hand, with a model endpoint (answers.py)
     models [--json F]   the real setups — models, windows, sparse encoders — against BM25 (sweep.py)
+    decide F            what F's numbers decide: the default, hybrid, the sizes again, the cut
+    drift SETUP         a setup alone, then with a second corpus beside it in its collection
 
 The command `cortex-memory bench` takes this over in phase 4.
 """
@@ -163,6 +165,83 @@ def cmd_models(root: Path, json_out: Optional[Path], cache: Optional[str], only:
     return 0
 
 
+def _mean(values: Dict[str, float]) -> float:
+    return sum(values.values()) / len(values)
+
+
+def _interval(found) -> str:
+    return "{:+.3f} [{:+.3f}, {:+.3f}]".format(*found)
+
+
+def _print_cuts(rows: List[dict]) -> None:
+    print("| t | r | s | precision | recall | no answer left empty |\n|---|---|---|---|---|---|")
+    for row in rows:
+        s = "—" if not row["r"] else f"≥ {row['s']:.2f}"
+        s += f" and ≥ {row['relative']} × the best" if row.get("relative") else ""
+        print(f"| {row['t']} | {row['r']} | {s} | {row['precision']:.3f} | {row['recall']:.3f} "
+              f"| {row['empty_on_none']:.3f} |")
+
+
+def _print_choice(results: Dict[str, dict], questions) -> None:
+    from . import sweep
+    choice = sweep.choose(results, questions)
+    print(f"\nThe default dense setup: {choice['chosen']}. The best: {choice['best']}, "
+          f"{choice['mean'][choice['best']]:.3f}; not told from it: {', '.join(choice['tied'])}.")
+    ids = by_bucket(questions)["all"]
+    for name in choice["mean"]:
+        if name != choice["best"]:
+            found = sweep.compare(results[choice["best"]]["recall10"], results[name]["recall10"], ids)
+            print(f"{name} - {choice['best']}, recall@10, all: {_interval(found)}")
+    print("\n| Test, again | p | agreement | n | power | gold set |\n|---|---|---|---|---|---|")
+    for row in sweep.resize(results, choice["chosen"], questions):
+        print(f"| {row['test']} | {row['p']:.3f} | {row['coupling']:.2f} | {row['n']} | {row['power']:.2f} "
+              f"| {row['have']} |")
+
+
+def cmd_decide(root: Path, file: Path, setup: str, ts: Optional[Sequence[float]]) -> int:
+    from . import sweep
+    questions = _load(root)[1]
+    results = json.loads(file.read_text(encoding="utf-8"))
+    rep = sweep.report(results, baselines(root), questions)
+    print("| Setup | fr-en | fr-fr + en-en | gate |\n|---|---|---|---|")
+    for name, row in rep["gates"].items():
+        print(f"| {name} | {_interval(row['fr-en'])} | {_interval(row['same-language'])} "
+              f"| {'pass' if row['passes'] else 'fail'} |")
+    print("\n| Hybrid | identifiers | three other buckets | verdict |\n|---|---|---|---|")
+    for name, row in rep["hybrid"].items():
+        print(f"| {name} | {_interval(row['identifiers'])} | {_interval(row['others'])} "
+              f"| {'pass' if row['passes'] else 'fail'} |")
+    if all(raw["sparse"] for raw in results.values()):                # made with --only: there is no default to choose
+        print("\nNo dense setup in this file: neither a default nor the sizes again.")
+    else:
+        _print_choice(results, questions)
+    setup = setup or max(results, key=lambda name: _mean(results[name]["recall10"]))
+    scores = sweep.sparse_quantiles(results[setup], questions)
+    print(f"\nThe cut, on {setup}. Its sparse scores, p10 / p25 / p50 / p75 / p90: "
+          f"{' / '.join(f'{s:.2f}' for s in scores) or 'none'}\n")
+    _print_cuts(sweep.cuts(results[setup], questions, scores, ts or sweep.T_GRID))
+    return 0
+
+
+def cmd_drift(root: Path, name: str, cache: Optional[str], ts: Optional[Sequence[float]]) -> int:
+    from . import sweep
+    named = {s.name: s for s in sweep.setups()}
+    if name not in named:
+        print(f"no setup {name!r}, among {', '.join(named)}", file=sys.stderr)
+        return 2
+    sections, questions = _load(root)
+    alone, beside = sweep.drift(named[name], sections, questions, cache=cache).items()
+    scale = sweep.sparse_quantiles(alone[1], questions)              # a cut set on the first, kept on the second
+    for label, raw in (alone, beside):
+        scores = sweep.sparse_quantiles(raw, questions)
+        print(f"\n{name}, {label}: {raw['points']} points, recall@10 {_mean(raw['recall10']):.3f}; sparse "
+              f"scores, p10 / p25 / p50 / p75 / p90: {' / '.join(f'{s:.2f}' for s in scores) or 'none'}\n")
+        _print_cuts(sweep.cuts(raw, questions, scale, ts or sweep.T_GRID))
+    found = sweep.compare(alone[1]["recall10"], beside[1]["recall10"], by_bucket(questions)["all"])
+    print(f"\n{beside[0]} - {alone[0]}, recall@10, all: {_interval(found)}")
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m cortex_memory.bench", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -175,6 +254,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     models.add_argument("--json", type=Path)
     models.add_argument("--models", default=os.environ.get("CORTEX_MEMORY_MODELS"))
     models.add_argument("--only", nargs="*", default=[])
+    decide = sub.add_parser("decide")
+    decide.add_argument("file", type=Path)
+    decide.add_argument("--setup", default="", help="the setup to cut; default the best on recall@10")
+    drift = sub.add_parser("drift")
+    drift.add_argument("setup")
+    drift.add_argument("--models", default=os.environ.get("CORTEX_MEMORY_MODELS"))
+    for command in (decide, drift):
+        command.add_argument("--t", nargs="+", type=float, help="the cosines to cut at; default 0.30 to 0.95")
     args = parser.parse_args(argv)
     if args.command == "check":
         return cmd_check(ROOT)
@@ -184,6 +271,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cmd_size(ROOT)
     if args.command == "models":
         return cmd_models(ROOT, args.json, args.models, args.only)
+    if args.command == "decide":
+        return cmd_decide(ROOT, args.file, args.setup, args.t)
+    if args.command == "drift":
+        return cmd_drift(ROOT, args.setup, args.models, args.t)
     return cmd_answers(ROOT)
 
 

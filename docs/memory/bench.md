@@ -51,10 +51,15 @@ the models, gigabytes, into `CORTEX_MEMORY_MODELS` the first time:
 
 ```bash
 python3 -m cortex_memory.bench models --json results.json   # every setup, against BM25
+python3 -m cortex_memory.bench decide results.json          # the default, hybrid, the sizes again, the cut
+python3 -m cortex_memory.bench drift "multilingual-e5-large@512+bm25@french"   # a second corpus beside it
 CORTEX_MEMORY_TEST_MODELS=1 python3 -m unittest tests.test_embedders   # each model's window
 ```
 
-The `memory-bench` workflow runs both by hand, on CI's runner, and keeps the numbers as an artifact.
+`decide` reads the file alone, and needs neither. `--t 0.82 0.83` names the cosines to cut at.
+
+The `memory-bench` workflow runs `models` and the windows' check by hand, on CI's runner, and keeps
+the numbers as an artifact.
 
 ## Results
 
