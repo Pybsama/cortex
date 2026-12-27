@@ -1,5 +1,7 @@
 """Phase 3's measurement: the decisions it takes, and a setup over qdrant with the test embedder."""
 
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -72,6 +74,13 @@ except ImportError:
 
 @unittest.skipIf(qdrant_client is None, "qdrant-client is not installed")
 class EngineTest(unittest.TestCase):
+    def test_the_command_runs_from_memory_as_documented(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        done = subprocess.run([sys.executable, "-m", "cortex_memory.bench", "models", "--only", "no such setup"],
+                              cwd=ROOT / "memory", env=env, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("| Setup |", done.stdout)
+
     def test_a_setup_folds_chunks_to_sections(self):
         from cortex_memory.bench.models import Engine, Setup, chunk_corpus
         from cortex_memory.testing import HashEmbedder, HashSparseEncoder

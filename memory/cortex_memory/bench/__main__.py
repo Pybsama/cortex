@@ -20,6 +20,11 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+try:
+    import cortex_core  # noqa: F401
+except ImportError:                       # a checkout with nothing installed: the core is beside
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "core"))
+
 from .answers import Settings, http_chat, run_answers
 from .corpus import load_corpus
 from .gold import BUCKETS, check_gold, load_gold
