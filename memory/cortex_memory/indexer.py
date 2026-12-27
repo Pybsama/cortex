@@ -1,7 +1,7 @@
 """Indexing a source into a store, incrementally (ADR-016 §3.4).
 
-A source's files are split into sections; a section whose hash did not change is neither embedded
-nor written again; the points of a section that is gone — its file removed, or no longer selected
+A source's files are split into sections; a section whose hash and class did not change is neither
+embedded nor written again; the points of a section that is gone — its file removed, or no longer selected
 — are deleted. A rebuild drops the source's points first. One collection holds one model's
 vectors: ``cortex_documents__<model slug>``.
 """
@@ -63,12 +63,14 @@ class Indexer:
 
     def existing(self, source: Source) -> Dict[Key, Tuple[str, List[str]]]:
         """The source's sections in the store: their hash and their points' ids."""
-        held: Dict[Key, Tuple[str, List[str]]] = {}
+        return {key: (digest, ids) for key, (digest, ids, _) in self.held(source).items()}
+
+    def held(self, source: Source) -> Dict[Key, Tuple[str, List[str], str]]:
+        """The source's sections in the store: their hash, their points' ids and their class."""
+        held: Dict[Key, Tuple[str, List[str], str]] = {}
         for pid, payload in self.store.points(self.collection, source_filter(source)):
             key = (payload["path"], tuple(payload["heading"]), payload["occurrence"])
-            digest, ids = held.get(key, (payload["hash"], []))
-            ids.append(pid)
-            held[key] = (digest, ids)
+            held.setdefault(key, (payload["hash"], [], payload["class"]))[1].append(pid)
         return held
 
     def index(self, source: Source, tree: Tree, *, docs: Optional[Sequence[str]] = None,
@@ -78,14 +80,14 @@ class Indexer:
         report = Report(source.id, skipped=list(selection.skipped))
         if rebuild:
             self.store.delete(self.collection, where=source_filter(source))
-        held = {} if rebuild else self.existing(source)
+        held = {} if rebuild else self.held(source)
         current = sections_of(tree, selection)
 
         doomed: List[str] = []
         todo: List[Section] = []
         for section in current:
             found = held.pop(section.key, None)
-            if found and found[0] == section.hash:
+            if found and (found[0], found[2]) == (section.hash, section.cls):
                 report.unchanged += 1
                 continue
             if found:
@@ -94,7 +96,7 @@ class Indexer:
             else:
                 report.added += 1
             todo.append(section)
-        for _, ids in held.values():                       # sections gone from the source
+        for _, ids, _ in held.values():                    # sections gone from the source
             doomed.extend(ids)
             report.deleted += 1
         if doomed:

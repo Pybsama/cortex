@@ -68,6 +68,16 @@ class IndexerTest(unittest.TestCase):
         report = self.indexer.index(SOURCE, tree(self.files), docs=["elsewhere"])
         self.assertEqual(report.deleted, 2)
 
+    def test_a_section_whose_class_changes_is_written_again(self):
+        self.files["cortex-memory.toml"] = 'docs = ["."]'
+        self.files["roles/x.md"] = "# X\n\nOne text."
+        self.indexer.index(SOURCE, tree(self.files))
+        self.files["cortex-memory.toml"] = 'docs = ["."]\ncascade = ["."]'
+        report = self.indexer.index(SOURCE, tree(self.files))
+        self.assertEqual((report.added, report.updated, report.deleted), (0, 1, 0))
+        classes = [p["class"] for _, p in self.store.points(self.indexer.collection) if p["path"] == "roles/x.md"]
+        self.assertEqual(classes, ["cascade"])
+
     def test_a_rebuild_gives_the_same_ids(self):
         self.indexer.index(SOURCE, tree(self.files))
         before = self.ids()
