@@ -395,3 +395,19 @@ The qdrant backend in its three modes; fastembed, dense and sparse; the OpenAI-c
 - [fastembed](https://github.com/qdrant/fastembed) — ONNX embedders, dense and sparse
 - [ADR-003](ADR-003-persistence-state-layer.md), [ADR-007](ADR-007-cortex-core.md), [ADR-008](ADR-008-cortex-binary.md), [ADR-009](ADR-009-release-cycle.md)
 - [docs/process/adr-implementation.md §10](../process/adr-implementation.md#10-size-and-review-budget) — the size and the budget
+
+## 9. Amendments
+
+### 2026-12-27 — a second bench, another default model
+
+The four phases were written and their reviews had not begun. The maintainer asked for a bench beyond fastembed's own list, then decided with its numbers, which [the bench](../memory/bench.md) records.
+
+- **The default model is `ibm-granite/granite-embedding-97m-multilingual-r2`** (384 dimensions, 0.4 GB), with BM25's French stemmer (§3.6). The choice is no longer held to the multilingual models fastembed serves: a model outside its list is declared to it from its ONNX files, still on the CPU and with no PyTorch. `MongoDB/voyage-4-nano` and `hotchpotch/bekko-embedding-v1-a8m` join the local models the same way; the first four stay.
+- **A model declared this way is pinned** to a commit of its repository, and downloaded into a folder that names it. Another commit is another entry. `fastembed` is required below 0.10: a minor may load or pool a model otherwise, and move its vectors.
+- **Hybrid is on** (§3.6): granite passes the gate of §3.9 on the gold set only with BM25.
+- **A choice among many is confirmed on questions it was not made on** (§3.9). `memory/bench/holdout.jsonl` holds 128 of them. They confirm or refuse a choice; they never make one.
+- **The confirmation did not pass, and the maintainer kept granite.** The rule set beforehand asked granite − e5-large, on those questions, for a mean above 0 and a lower bound above −0.05; it is −0.020 [−0.053, +0.012]. Granite passes the gate of §3.9 there, and over both sets the bench separates neither from the other: +0.014 [−0.010, +0.037]. Granite is the default for its speed and its size, and because a company maintains it, where an individual publishes bekko. It is to be judged in use; the other models stay one setting away.
+- **Changing the model is one setting and `cortex-memory stop`** (§3.8), a new command: a running service keeps its model, a command whose settings differ says so, and an IDE's relay joins the next service.
+- **An embedder with no tokenizer estimates** a token per five letters of a word, per digit and per sign, and keeps a quarter of its window spare (§3.4 said four characters a token, which passed the window of several models). A text the endpoint still refuses is sent again, cut, and the service's log says so.
+- **An external embedder is given its model's prefixes and a timeout** (§3.6, §3.8): `CORTEX_MEMORY_EMBEDDER_QUERY_PREFIX`, `CORTEX_MEMORY_EMBEDDER_DOCUMENT_PREFIX` and `CORTEX_MEMORY_EMBEDDER_TIMEOUT`, 60 seconds by default. The documents' prefix is part of the model's id, since it changes the vectors stored. Requests follow the endpoint's pace, and a busy one is asked again.
+- **§3.4 misread fastembed**: it truncates the two `paraphrase-multilingual` models at 128 tokens by its own configuration, not at 512. The engine sets the truncation to the window it is given, as phase 3 measured.
