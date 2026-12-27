@@ -16,9 +16,9 @@ pipx install xodlabs-cortex-memory                          # or once, for good
 ```
 
 It needs Python 3.11 or later. The first command downloads the default model,
-`intfloat/multilingual-e5-large` (2.24 GB), into the data folder. Indexing runs on the CPU and
-takes about a second per chunk, so a large workspace can take an hour or more the first time.
-After that, only what changed is embedded again.
+IBM's `ibm-granite/granite-embedding-97m-multilingual-r2` (0.4 GB), into the data folder. Indexing
+runs on the CPU, at about six chunks a second on 8 cores: 9,000 chunks take about 25 minutes the
+first time. After that, only what changed is embedded again.
 
 ## Commands
 
@@ -90,16 +90,47 @@ process list. A token is read from its variable, or from the file its `_FILE` va
 | `CORTEX_MEMORY_TOKEN`, `CORTEX_MEMORY_INDEX_TOKEN` | the server's read token and index token |
 | `CORTEX_MEMORY_REF` | on a server, the ref each source is held at; default its remote's default branch |
 | `CORTEX_MEMORY_EMBEDDER` | `local` (default) or `openai-compatible` |
-| `CORTEX_MEMORY_EMBEDDER_URL`, `…_MODEL`, `…_WINDOW`, `…_KEY_ENV` | the external embedder, its model, its window in tokens, and the variable that holds its key |
+| `CORTEX_MEMORY_EMBEDDER_MODEL`, `…_WINDOW` | the model, local or external, and its window in tokens |
+| `CORTEX_MEMORY_EMBEDDER_URL`, `…_KEY_ENV` | the external embedder's endpoint, and the variable that holds its key |
+| `CORTEX_MEMORY_EMBEDDER_QUERY_PREFIX`, `…_DOCUMENT_PREFIX` | what the external embedder's model reads before a question, and before a document; default none |
+| `CORTEX_MEMORY_EMBEDDER_TIMEOUT` | the seconds an external embedder has to answer a request; default 60 |
 | `CORTEX_MEMORY_SPARSE` | hybrid search: `bm25-fr` (default), `bm25-en` or `off` |
 | `CORTEX_MEMORY_MODELS` | a folder of models, for a machine with no network |
 | `CORTEX_MEMORY_QDRANT_URL`, `CORTEX_MEMORY_QDRANT_KEY_ENV` | a qdrant server behind the service, and the variable that holds its key |
 
-**The hybrid default (`bm25-fr`) is still pending.** It is the best setup the bench measured. The
-maintainer decides whether it stays on ([bench](bench.md)).
+**Hybrid search is on, and the default model needs it.** Alone, granite does not pass the bench's
+gate; with BM25 it does ([bench](bench.md)). Keep `off` for another model.
 
-**An external embedder sends your indexed text to its endpoint**, OpenAI, Mistral or a gateway.
-Choose it knowing that.
+### Choosing a model
+
+The local models, each with its maker:
+
+| `CORTEX_MEMORY_EMBEDDER_MODEL` | Maker | Size | Choose it for |
+|---|---|---|---|
+| `ibm-granite/granite-embedding-97m-multilingual-r2` | IBM | 0.4 GB | the default: fast, small |
+| `MongoDB/voyage-4-nano` | MongoDB (Voyage AI) | 1.4 GB | questions in one language on text in another; about four times slower to index, and 6 GB of memory. Its ONNX files are a community conversion |
+| `intfloat/multilingual-e5-large` | Microsoft | 2.2 GB | the first bench's choice; about eight times slower to index |
+| `sentence-transformers/paraphrase-multilingual-mpnet-base-v2`, `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Sentence Transformers | 1.0 and 0.2 GB | comparison only |
+| `minishlab/potion-multilingual-128M` | Minish Lab | 0.5 GB | a first index in seconds, with lower recall |
+
+The first two are pinned to one commit of their repository. Each model, at each window, has its own
+collection: after a change, run `cortex-memory index` again. A local service that is already running
+keeps the settings it started with, until it stops.
+
+### An external embedder
+
+**It sends your indexed text to its endpoint**, OpenAI, Mistral or a gateway. Choose it knowing
+that. Any endpoint that speaks `POST /v1/embeddings` serves, a local Ollama or vLLM too.
+
+- **Prefixes.** The protocol does not say which text is a question and which a document. Some models
+  need to know, by a prefix their card gives: for e5, `query: ` and `passage: `, the final space
+  included. Set both; without them, such a model finds less.
+- **A slow endpoint.** Requests start at 8 texts, grow up to 64 while the endpoint answers fast, and
+  shrink when it slows down or refuses their size. Raise the timeout only when a single text takes
+  longer than it. A busy endpoint (429, 502, 503, 504) is asked again, four times in all.
+- **Long texts.** The engine has no tokenizer for an external model: it estimates, and keeps a
+  quarter of the window spare. A text the endpoint still refuses is cut and sent again, and the
+  service's log says so.
 
 ## The local service
 
