@@ -22,7 +22,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import cortex_core
+
 from .settings import Settings
+from .sources import repository_root
 
 START_TIMEOUT = 120.0
 POLL = 0.5
@@ -165,13 +168,22 @@ def _spawn(settings: Settings) -> subprocess.Popen:
         value = getattr(settings, attr)
         if value is not None:
             env[var] = os.pathsep.join(value)
-    kwargs: Dict[str, Any] = {}
+    if settings.models:
+        env["CORTEX_MEMORY_MODELS"] = settings.models
+    # Neither run in the command's folder, a project's, nor reading its modules: -P keeps the
+    # folder off the import path, where a project's own secrets.py would be the service's. Nor from
+    # PYTHONPATH, which a project's environment sets: its folders are left out, but for this command's own.
+    project = repository_root(Path.cwd()) or Path.cwd().resolve()
+    ours = {Path(file).parents[1].resolve() for file in (__file__, cortex_core.__file__)}
+    paths = [Path(p).resolve() for p in env.pop("PYTHONPATH", "").split(os.pathsep) if p]
+    env["PYTHONPATH"] = os.pathsep.join(str(p) for p in paths if p in ours or project not in (p, *p.parents))
+    kwargs: Dict[str, Any] = {"cwd": str(settings.home)}
     if os.name == "nt":
         kwargs["creationflags"] = 0x00000008 | 0x00000200                    # DETACHED, NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    return subprocess.Popen([sys.executable, "-m", "cortex_memory", "serve"], stdin=subprocess.DEVNULL,
-                            stdout=log, stderr=log, env=env, **kwargs)
+    return subprocess.Popen([sys.executable, "-P", "-m", "cortex_memory", "serve"],
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **kwargs)
 
 
 def local(settings: Settings) -> Client:

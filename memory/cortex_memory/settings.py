@@ -111,7 +111,9 @@ def load(environ: Mapping[str, str] = os.environ, flags: Optional[Mapping[str, o
         elif environ.get(env):
             raw[attr] = environ[env]
     explicit = frozenset(raw)
-    home = Path(str(raw["home"])) if "home" in raw else cortex_home(environ) / "memory"
+    # Absolute: the service runs in its data folder, not in the command's.
+    home = (Path(str(raw["home"])) if "home" in raw else cortex_home(environ) / "memory").absolute()
+    models = str(Path(str(raw["models"])).absolute()) if raw.get("models") else ""
 
     def listed(attr: str) -> Optional[List[str]]:
         value = raw.get(attr)
@@ -141,7 +143,7 @@ def load(environ: Mapping[str, str] = os.environ, flags: Optional[Mapping[str, o
         url=url, embedder=embedder, embedder_url=str(raw.get("embedder_url", "")),
         embedder_model=str(raw.get("embedder_model", "")), embedder_window=window,
         embedder_key_env=str(raw.get("embedder_key_env", "")), sparse=sparse,
-        models=str(raw.get("models", "")), qdrant_url=str(raw.get("qdrant_url", "")),
+        models=models, qdrant_url=str(raw.get("qdrant_url", "")),
         qdrant_key_env=str(raw.get("qdrant_key_env", "")),
         token=secret(environ, "CORTEX_MEMORY_TOKEN"), index_token=secret(environ, "CORTEX_MEMORY_INDEX_TOKEN"),
         testing=testing, explicit=explicit,

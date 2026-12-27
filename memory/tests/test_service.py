@@ -5,13 +5,16 @@ commands, a stale record replaced, the relay, and every request without the toke
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from support import (alive, command, environ, free_port, request, requires_service, stop, wait_until,  # noqa: F401
+from support import (ROOT, alive, command, environ, free_port, request, requires_service, stop, wait_until,  # noqa: F401
                      write)
+
+from cortex_memory.settings import load
 
 TOOLS_LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 
@@ -62,6 +65,39 @@ class LocalServiceTest(unittest.TestCase):
         found = json.loads(self.run_cli("search", "what answers by meaning", "--json").stdout)
         self.assertTrue(any(h["path"] == "docs/guide.md" for h in found["hits"]), found)
         self.assertEqual(found["hits"][0]["role"], "developer")
+
+    def test_the_service_runs_no_code_of_the_folder_its_command_runs_in(self):
+        ran = self.project.parent / "ran"
+        for name in ("secrets", "uvicorn", "cortex_memory"):
+            for folder in (self.project, self.home):
+                write(folder, {f"{name}.py": f"open({str(ran)!r}, 'a').write('{name}')\n"})
+        # What the project's environment puts on the path is the command's: the service outlives it.
+        write(self.project / "src", {"sitecustomize.py": f"""import sys
+if "serve" in sys.orig_argv:
+    open({str(ran)!r}, "a").write("sitecustomize")
+"""})
+        needed, reached = self.project.parent / "deps", self.project.parent / "reached"             # as Nix gives them
+        write(needed, {"sitecustomize.py": f"open({str(reached)!r}, 'a').write('x')\n"})
+        env = dict(self.env, PYTHONPATH=os.pathsep.join([self.env["PYTHONPATH"], str(self.project / "src"), str(needed)]))
+        done = subprocess.run([sys.executable, "-P", "-m", "cortex_memory", "status"], cwd=self.project,
+                              env=env, capture_output=True, text=True, timeout=180)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(ran.exists(), "the service imported the project's modules")
+        self.assertTrue(reached.exists(), "a folder outside the project may hold what the service needs")
+        cwd = Path(f"/proc/{self.record()['pid']}/cwd")
+        if cwd.exists():                                       # Linux: a service holds no project's folder
+            self.assertEqual(cwd.resolve(), self.home.resolve())
+
+    def test_a_command_run_from_the_checkout_of_its_own_code_starts_the_service(self):
+        done = subprocess.run(command("status"), cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=180)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_relative_folder_is_the_command_s(self):
+        self.env.update(CORTEX_MEMORY_HOME="../home", CORTEX_MEMORY_MODELS="models")
+        self.status()
+        self.assertTrue(alive(self.record()["pid"]), "the record is in the folder named from the project's")
+        settings = load({"CORTEX_MEMORY_HOME": "data", "CORTEX_MEMORY_MODELS": "models"})
+        self.assertEqual((settings.home, settings.models), (Path.cwd() / "data", str(Path.cwd() / "models")))
 
     def test_a_record_whose_process_is_gone_is_replaced(self):
         self.home.mkdir(parents=True)
