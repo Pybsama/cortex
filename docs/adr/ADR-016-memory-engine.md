@@ -411,3 +411,27 @@ The four phases were written and their reviews had not begun. The maintainer ask
 - **An embedder with no tokenizer estimates** a token per five letters of a word, per digit and per sign, and keeps a quarter of its window spare (§3.4 said four characters a token, which passed the window of several models). A text the endpoint still refuses is sent again, cut, and the service's log says so.
 - **An external embedder is given its model's prefixes and a timeout** (§3.6, §3.8): `CORTEX_MEMORY_EMBEDDER_QUERY_PREFIX`, `CORTEX_MEMORY_EMBEDDER_DOCUMENT_PREFIX` and `CORTEX_MEMORY_EMBEDDER_TIMEOUT`, 60 seconds by default. The documents' prefix is part of the model's id, since it changes the vectors stored. Requests follow the endpoint's pace, and a busy one is asked again.
 - **§3.4 misread fastembed**: it truncates the two `paraphrase-multilingual` models at 128 tokens by its own configuration, not at 512. The engine sets the truncation to the window it is given, as phase 3 measured.
+
+### 2026-12-27 — changing model, and what is left open
+
+Two models' vectors cannot be compared, whatever the interface: each has its own space and its own dimension, and cuts chunks by its own tokens. A new model therefore embeds every text again. What can change is who waits for it. #431 takes two points, for 1.12.0:
+
+- **Index in the background.** Today a search re-reads the checkouts first (§3.8), so the one that follows a change of model waits for the whole index — longer than the client does, on a large workspace. The previous model is to answer until the new collection is full, and BM25 alone during a first index.
+- **Read vectors back from a store.** `VectorStore.points` gives payloads only. With the vectors too, another backend is filled from the first one, with no embedding.
+
+Left open, with no release:
+
+- **What a model's collection costs once it is no longer used.** Embedded qdrant loads every collection of its folder into memory when it opens. Measured on 8,700 chunks, with vectors made up at each model's dimension:
+
+  | Collection | Disk | Memory, on opening | Opening |
+  |---|---|---|---|
+  | granite, 384 dimensions | 68 MB | 325 MB | 1.2 s |
+  | e5-large, 1,024 | 108 MB | 636 MB | 2.1 s |
+  | voyage-4-nano, 2,048 | 187 MB | 1,130 MB | 3.4 s |
+  | the three, in one folder | 364 MB | 1,464 MB | 5.0 s |
+
+  `index --drop-stale` frees it, and going back then embeds everything again. One folder per model would leave the disk as the only cost.
+- **A family that shares one space.** Voyage says its four Voyage 4 models do: the large one, through its API, could index what voyage-4-nano searches locally. It sends the indexed text out, and neither the claim nor the quality was tested here.
+- **An adapter from one space to another** is set aside: the documents stay encoded by the old model, so most of what the new one brings is lost.
+- **BM25's English stemmer** did better than the French one with granite on the held-out questions, not clearly over both sets ([the bench](../memory/bench.md)). To look at again in use.
+- **The cut** (§3.7) is weak with granite as with e5: #39 sets it.
