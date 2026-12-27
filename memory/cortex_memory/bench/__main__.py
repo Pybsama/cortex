@@ -1,10 +1,11 @@
 """`python -m cortex_memory.bench`, from `memory/` — the bench of ADR-016 §3.9.
 
-    check               the gold set holds its rules: every key a section, the buckets' sizes
+    check               both question sets hold their rules: every key a section, the gold set's sizes
     run [--json FILE]   the three baselines, per bucket; FILE gets the numbers, timings apart
     size                each bucket's size, from BM25's numbers, by simulating the gate's tests
     answers             the answers level — by hand, with a model endpoint (answers.py)
-    models [--json F]   the real setups — models, windows, sparse encoders — against BM25 (sweep.py)
+    models [--json F]   the real setups — models, windows, sparse encoders — against BM25 (sweep.py);
+                        --holdout asks the held-out questions, which confirm a choice, never make one
     decide F            what F's numbers decide: the default, hybrid, the sizes again, the cut
     drift SETUP         a setup alone, then with a second corpus beside it in its collection
 
@@ -29,7 +30,7 @@ except ImportError:                       # a checkout with nothing installed: t
 
 from .answers import Settings, http_chat, run_answers
 from .corpus import load_corpus
-from .gold import BUCKETS, check_gold, load_gold
+from .gold import BUCKETS, check_gold, check_holdout, load_gold
 from .metrics import paired_bootstrap, size_for
 from .retrievers import BM25, Perfect, StemMatch
 from .run import Scores, by_bucket, measure, summary
@@ -45,14 +46,12 @@ MARGIN = -0.15
 POWER = 0.8
 
 
-def _load(root: Path):
-    sections = load_corpus(root)
-    questions = load_gold(root / "memory" / "bench" / "gold.jsonl")
-    return sections, questions
+def _load(root: Path, questions: str = "gold.jsonl"):
+    return load_corpus(root), load_gold(root / "memory" / "bench" / questions)
 
 
-def baselines(root: Path) -> Dict[str, Scores]:
-    sections, questions = _load(root)
+def baselines(root: Path, questions: str = "gold.jsonl") -> Dict[str, Scores]:
+    sections, questions = _load(root, questions)
     out: Dict[str, Scores] = {}
     start = time.perf_counter()
     stem = StemMatch(sections)
@@ -82,8 +81,12 @@ def cmd_check(root: Path) -> int:
     errors = check_gold(questions, sections)
     for error in errors:
         print(error, file=sys.stderr)
+    held = load_gold(root / "memory" / "bench" / "holdout.jsonl")
+    for error in check_holdout(held, questions, sections):
+        errors.append(error)
+        print(f"holdout: {error}", file=sys.stderr)
     counts = {b: sum(q.bucket == b for q in questions) for b in (*BUCKETS, "none")}
-    print(f"{len(sections)} sections; questions per bucket: {counts}")
+    print(f"{len(sections)} sections; questions per bucket: {counts}; {len(held)} held out")
     return 1 if errors else 0
 
 
@@ -148,10 +151,12 @@ def cmd_answers(root: Path) -> int:
     return 0
 
 
-def cmd_models(root: Path, json_out: Optional[Path], cache: Optional[str], only: Sequence[str]) -> int:
+def cmd_models(root: Path, json_out: Optional[Path], cache: Optional[str], only: Sequence[str],
+               holdout: bool = False) -> int:
     from . import sweep
-    sections, questions = _load(root)
-    base = baselines(root)
+    name = "holdout.jsonl" if holdout else "gold.jsonl"
+    sections, questions = _load(root, name)
+    base = baselines(root, name)
     results = sweep.run(sections, questions, cache=cache, only=only, log=lambda m: print(m, flush=True))
     groups = by_bucket(questions)
     rep = sweep.report(results, base, questions)
@@ -254,6 +259,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     models.add_argument("--json", type=Path)
     models.add_argument("--models", default=os.environ.get("CORTEX_MEMORY_MODELS"))
     models.add_argument("--only", nargs="*", default=[])
+    models.add_argument("--holdout", action="store_true", help="ask the held-out questions, not the gold set's")
     decide = sub.add_parser("decide")
     decide.add_argument("file", type=Path)
     decide.add_argument("--setup", default="", help="the setup to cut; default the best on recall@10")
@@ -270,7 +276,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "size":
         return cmd_size(ROOT)
     if args.command == "models":
-        return cmd_models(ROOT, args.json, args.models, args.only)
+        return cmd_models(ROOT, args.json, args.models, args.only, args.holdout)
     if args.command == "decide":
         return cmd_decide(ROOT, args.file, args.setup, args.t)
     if args.command == "drift":

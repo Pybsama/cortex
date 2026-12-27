@@ -49,7 +49,15 @@ def load_gold(path: Path) -> List[Question]:
     return questions
 
 
-def check_gold(questions: Sequence[Question], sections: Sequence[Section]) -> List[str]:
+def check_holdout(held: Sequence[Question], gold: Sequence[Question], sections: Sequence[Section]) -> List[str]:
+    """The held-out questions hold the gold set's rules, but for its sizes, and ask nothing it asks."""
+    errors = check_gold(held, sections, sized=False)
+    asked = {w for q in gold for w in q.wordings}
+    errors.extend(f"{q.id}: the gold set asks {w!r}" for q in held for w in q.wordings if w in asked)
+    return errors
+
+
+def check_gold(questions: Sequence[Question], sections: Sequence[Section], *, sized: bool = True) -> List[str]:
     """Every rule the gold set must hold; an empty list when it holds them all."""
     errors: List[str] = []
     keys: Set[Key] = {s.key for s in sections}
@@ -91,6 +99,8 @@ def check_gold(questions: Sequence[Question], sections: Sequence[Section]) -> Li
                 errors.append(f"{where} a question on English text names the French corpus")
             if q.bucket == "fr-en" and key[0] in rewritten:
                 errors.append(f"{where} {key[0]} has a French rewrite: no cross-language answer there")
+    if not sized:
+        return errors
     total = sum(counts.values())
     if total < MIN_QUESTIONS:
         errors.append(f"{total} questions with an answer, fewer than {MIN_QUESTIONS}")

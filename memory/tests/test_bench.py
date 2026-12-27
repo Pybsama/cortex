@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cortex_memory.bench import __main__ as command, answers, metrics            # noqa: E402
 from cortex_memory.bench.corpus import load_corpus, split_sections               # noqa: E402
-from cortex_memory.bench.gold import Question, check_gold, load_gold            # noqa: E402
+from cortex_memory.bench.gold import Question, check_gold, check_holdout, load_gold            # noqa: E402
 from cortex_memory.bench.metrics import (paired_bootstrap, power, recall_at,    # noqa: E402
                                          reciprocal_rank)
 from cortex_memory.bench.retrievers import BM25, Perfect, StemMatch             # noqa: E402
@@ -136,6 +136,14 @@ class GoldTest(unittest.TestCase):
         questions = load_gold(ROOT / "memory" / "bench" / "gold.jsonl")
         self.assertEqual(check_gold(questions, sections), [])
 
+    def test_the_held_out_questions_hold_theirs(self):
+        sections = load_corpus(ROOT)
+        gold = load_gold(ROOT / "memory" / "bench" / "gold.jsonl")
+        held = load_gold(ROOT / "memory" / "bench" / "holdout.jsonl")
+        self.assertGreaterEqual(len(held), 100)
+        self.assertEqual(check_holdout(held, gold, sections), [])
+        self.assertEqual(len(check_holdout([gold[0]], gold, sections)), 2, "a question the gold set asks")
+
     def test_check_names_a_missing_section_and_a_rewritten_answer(self):
         sections = split_sections("docs/a.md", "# A\ntext\n") + split_sections(
             "memory/bench/corpus/fr/a.md", "<!-- rewrite-of: docs/a.md -->\nintro\n# A\nrewritten\n")
@@ -191,6 +199,7 @@ class GoldTest(unittest.TestCase):
         sections, questions = self.valid()
         for given, code in ((questions, 0), (questions[1:], 1)):
             with self.subTest(code=code), mock.patch.object(command, "_load", return_value=(sections, given)), \
+                    mock.patch.object(command, "load_gold", return_value=[]), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(command.main(["check"]), code)
                 self.assertEqual("fewer than 25" in errors.getvalue(), bool(code))
