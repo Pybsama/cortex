@@ -25,7 +25,7 @@ from typing import Any, Dict, Optional
 
 import cortex_core
 
-from .settings import Settings
+from .settings import SECRETS, Settings
 from .sources import repository_root
 from .transport import opener
 
@@ -177,6 +177,9 @@ def _join(settings: Settings, *, locked: bool) -> Optional[Client]:
 def _spawn(settings: Settings) -> subprocess.Popen:
     log = open(settings.home / "service.log", "ab")
     env = dict(os.environ, CORTEX_MEMORY_HOME=str(settings.home))
+    for name in SECRETS:                  # a server's tokens, which would make a server of the service
+        env.pop(name, None)
+        env.pop(f"{name}_FILE", None)
     for attr, var in (("docs", "CORTEX_MEMORY_DOCS"),):
         value = getattr(settings, attr)
         if value is not None:

@@ -94,6 +94,19 @@ if "serve" in sys.orig_argv:
         done = subprocess.run(command("status"), cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=180)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_a_server_s_tokens_make_no_server_of_the_local_service(self):
+        token = self.home.parent / "token"
+        token.write_text("index-token")
+        for tokens in ({"CORTEX_MEMORY_TOKEN": "read-token"},
+                       {"CORTEX_MEMORY_TOKEN": "read-token", "CORTEX_MEMORY_INDEX_TOKEN_FILE": str(token)}):
+            with self.subTest(tokens=sorted(tokens)):
+                env, self.env = self.env, dict(self.env, **tokens)
+                try:
+                    self.assertEqual(self.status()["mode"], "local")
+                finally:
+                    self.env = env
+                    stop(int((self.record() or {}).get("pid", 0)))
+
     def test_a_relative_folder_is_the_command_s(self):
         self.env.update(CORTEX_MEMORY_HOME="../home", CORTEX_MEMORY_MODELS="models")
         self.status()
