@@ -159,11 +159,12 @@ def set_versions(root: Path, chosen: Dict[str, dict]) -> None:
 
 
 def record(wheel_bytes: bytes) -> List[Tuple[str, str]]:
-    """A wheel's RECORD: its paths and their hashes, the RECORD's own line left out."""
+    """A wheel's RECORD: its paths and their hashes, but for its own line, and for WHEEL's, which
+    names the tool that built it and its version."""
     with zipfile.ZipFile(io.BytesIO(wheel_bytes)) as wheel:
         name = next(n for n in wheel.namelist() if n.endswith(".dist-info/RECORD"))
         rows = list(csv.reader(io.StringIO(wheel.read(name).decode("utf-8"))))
-    return sorted((row[0], row[1]) for row in rows if row and not row[0].endswith(".dist-info/RECORD"))
+    return sorted((row[0], row[1]) for row in rows if row and not row[0].endswith((".dist-info/RECORD", ".dist-info/WHEEL")))
 
 
 def compare(wheel: Path, index: str = PYPI, opener=urllib.request.urlopen) -> str:

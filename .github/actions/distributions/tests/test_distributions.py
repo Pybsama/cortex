@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import urllib.error
 import zipfile
@@ -298,6 +299,18 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(d.compare(self.path, opener=self.opener(wheel({"x/a.py": "a"}))), "same")
         with self.assertRaises(SystemExit):
             d.compare(self.path, opener=self.opener(wheel({"x/a.py": "b"})))
+
+    def test_the_tool_that_built_it_is_no_content(self):
+        for version in ("84.0.0", "85.0.0"):
+            self.path.write_bytes(wheel({"x/a.py": "a", "x-0.1.0.dist-info/WHEEL": f"Generator: setuptools ({version})"}))
+            theirs = wheel({"x/a.py": "a", "x-0.1.0.dist-info/WHEEL": "Generator: setuptools (84.0.0)"})
+            self.assertEqual(d.compare(self.path, opener=self.opener(theirs)), "same")
+
+    def test_each_distribution_pins_what_builds_it(self):
+        root = Path(__file__).resolve().parents[4]
+        for dist in d.DISTRIBUTIONS:
+            requires = tomllib.loads((root / dist.pyproject).read_text(encoding="utf-8"))["build-system"]["requires"]
+            self.assertTrue(requires and all("==" in r for r in requires), (dist.pyproject, requires))
 
 
 if __name__ == "__main__":
