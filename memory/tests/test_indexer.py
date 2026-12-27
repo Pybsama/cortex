@@ -68,6 +68,30 @@ class IndexerTest(unittest.TestCase):
         report = self.indexer.index(SOURCE, tree(self.files), docs=["elsewhere"])
         self.assertEqual(report.deleted, 2)
 
+    def test_a_section_that_shrinks_leaves_no_chunk_behind(self):
+        long = {"docs/a.md": "# A\n\n" + " ".join(f"word{i}" for i in range(300))}
+        first = self.indexer.index(SOURCE, tree(long))
+        self.assertGreater(first.chunks, 2)
+        report = self.indexer.index(SOURCE, tree({"docs/a.md": "# A\n\nShort."}))
+        self.assertEqual((report.updated, report.chunks), (1, 1))
+        self.assertEqual([p["text"] for _, p in self.store.points(self.indexer.collection)], ["Short."])
+
+    def test_two_checkouts_of_one_source_never_touch_each_other(self):
+        other = Source(SOURCE.id, "git", "/elsewhere", "local:/elsewhere")
+        self.indexer.index(SOURCE, tree(self.files))
+        before = self.ids()
+        report = self.indexer.index(other, tree(self.files))
+        self.assertEqual((report.unchanged, len(self.ids())), (0, 2 * len(before)))
+        self.indexer.index(other, tree({}))
+        self.assertEqual(self.ids(), before, "emptying one checkout leaves the other's points")
+        hits = self.indexer.search("Alpha text", [other], limit=10)
+        self.assertEqual(hits, [])
+
+    def test_a_spec_s_version_is_in_its_payload(self):
+        self.indexer.index(Source("cortex-spec@1.11.0", "spec", "/store/1.11.0", "", "1.11.0"), tree(self.files))
+        payloads = [p for _, p in self.store.points(self.indexer.collection)]
+        self.assertEqual({(p["ref"], p["spec_version"]) for p in payloads}, {("", "1.11.0")})
+
     def test_a_section_whose_class_changes_is_written_again(self):
         self.files["cortex-memory.toml"] = 'docs = ["."]'
         self.files["roles/x.md"] = "# X\n\nOne text."
