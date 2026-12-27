@@ -143,6 +143,29 @@ class PushTest(ServerTest):
         self.assertEqual(self.held()["commit"], commit)
         self.assertEqual(self.push()[0], "up to date")
 
+    def test_a_section_whose_class_alone_changed_is_pushed_again(self):
+        self.commit({"guides/api.md": "# API\n\nEach guide is read as documentation.\n",
+                     "cortex-memory.toml": 'docs = ["guides"]\n'})
+        self.push()
+        self.commit({"cortex-memory.toml": 'docs = ["guides"]\ncascade = ["guides"]\n',
+                     "guides/roles/api.md": "# Role\n\nReads the guides.\n"})
+        self.push()
+        classes = lambda: {(s["path"], s["cls"]) for s in self.held()["sections"]}      # noqa: E731
+        self.assertIn(("guides/roles/api.md", "cascade"), classes())
+        self.commit({"cortex-memory.toml": 'docs = ["guides"]\n'})
+        outcome, out = self.push()
+        self.assertEqual(outcome, "pushed", out)
+        self.assertIn("1 changed", out)
+        self.assertIn(("guides/roles/api.md", "docs"), classes())
+        row, = [s for s in request(self.url + "/v1/status", token=READ)[1]["sources"] if s["id"] == SOURCE]
+        self.assertEqual(row["docs"], 2)
+        # and its text is asked for, when a client says nothing of the class
+        body = {"source": {"id": SOURCE, "kind": "git", "ref": "main"}, "commit": "a" * 40,
+                "expected": self.held()["commit"],
+                "sections": [{**s, "cls": "cascade"} for s in self.held()["sections"]]}
+        status, data = request(self.url + "/v1/push", method="POST", body=body, token=INDEX)
+        self.assertEqual(status, 409, data)
+
     def test_uncommitted_and_ignored_text_never_reach_the_server(self):
         write(self.work, {"docs/guide.md": "# Guide\n\nUNCOMMITTEDSECRET in the working tree.\n",
                           "docs/secret.md": "# Secret\n\nIGNOREDSECRET, ignored by git.\n",

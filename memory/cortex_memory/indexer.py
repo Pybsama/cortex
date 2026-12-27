@@ -80,10 +80,6 @@ class Indexer:
         self.store.ensure_collection(self.collection, model_id=self.embedder.model_id,
                                      dimension=self.embedder.dimension, sparse=self.sparse is not None)
 
-    def existing(self, source: Source) -> Dict[Key, Tuple[str, List[str]]]:
-        """The source's sections in the store: their hash and their points' ids."""
-        return {key: (digest, ids) for key, (digest, ids, _) in self.held(source).items()}
-
     def held(self, source: Source) -> Dict[Key, Tuple[str, List[str], str]]:
         """The source's sections in the store: their hash, their points' ids and their class."""
         held: Dict[Key, Tuple[str, List[str], str]] = {}
@@ -126,11 +122,11 @@ class Indexer:
     def apply(self, source: Source, listed: Sequence[Listed],
               progress: Optional[Callable[[int, int], None]] = None) -> Report:
         """Bring the source to ``listed``, its full list of sections (a push, §3.4): a section whose
-        hash the store holds is kept, one it lacks must come with its text, one not listed is
+        hash and class the store holds is kept, another must come with its text, one not listed is
         deleted. Raises ``MissingText`` before writing anything."""
         self.ensure()
         report = Report(source.id)
-        held = self.existing(source)
+        held = self.held(source)
         todo: List[Section] = []
         doomed: List[str] = []
         seen = set()
@@ -139,11 +135,11 @@ class Indexer:
                 raise VectorStoreError(f"{item.path}: section {list(item.heading)} #{item.occurrence} is listed twice")
             seen.add(item.key)
             found = held.pop(item.key, None)
-            if found and found[0] == item.hash:
+            if found and (found[0], found[2]) == (item.hash, item.cls):
                 report.unchanged += 1
                 continue
             if item.text is None:
-                raise MissingText(f"{item.path}: the store holds no section of hash {item.hash[:12]}, "
+                raise MissingText(f"{item.path}: the store holds no {item.cls} section of hash {item.hash[:12]}, "
                                   "and its text was not sent — read the list again")
             if found:
                 doomed.extend(found[1])
@@ -151,7 +147,7 @@ class Indexer:
             else:
                 report.added += 1
             todo.append(Section(item.path, tuple(item.heading), item.occurrence, item.text, item.cls))
-        for _, ids in held.values():
+        for _, ids, _ in held.values():
             doomed.extend(ids)
             report.deleted += 1
         if doomed:

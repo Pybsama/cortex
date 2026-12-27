@@ -101,15 +101,16 @@ def descends(root: str, older: str, newer: str) -> Optional[bool]:
 
 # -- the push ----------------------------------------------------------------------------------
 
-def listing(tree, *, keep: Dict[Tuple, str]) -> List[dict]:
-    """The full list of a source's sections, with the text of those whose hash the server lacks."""
+def listing(tree, *, keep: Dict[Tuple, Tuple[str, str]]) -> List[dict]:
+    """The full list of a source's sections, with the text of those the server lacks: ``keep`` gives
+    the hash and the class it holds under each key."""
     selection = select(tree)
     sections = []
     for path, cls in selection.files:
         for section in split_sections(path, tree.text(path), cls):
             row = {"path": section.path, "heading": list(section.heading), "occurrence": section.occurrence,
                    "cls": section.cls, "hash": section.hash}
-            if keep.get(section.key) != section.hash:
+            if keep.get(section.key) != (section.hash, section.cls):
                 row["text"] = section.text
             sections.append(row)
     return sections, selection.skipped
@@ -160,7 +161,7 @@ def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str
                     return "skipped"
             tree, commit = commit_tree(source, current), current
             pushed = replace(source, ref=branch)
-        keep = {(s["path"], tuple(s["heading"]), s["occurrence"]): s["hash"] for s in state["sections"]}
+        keep = {(s["path"], tuple(s["heading"]), s["occurrence"]): (s["hash"], s["cls"]) for s in state["sections"]}
         sections, skipped = listing(tree, keep=keep)
         body = {"source": {"id": pushed.id, "kind": pushed.kind, "ref": pushed.ref,
                            "spec_version": pushed.spec_version},

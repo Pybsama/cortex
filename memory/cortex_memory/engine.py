@@ -556,15 +556,15 @@ class Engine:
     # -- a server's pushes ---------------------------------------------------------------------
 
     def sections(self, source_id: str) -> dict:
-        """A source's sections in the current collection — keys and hashes — and what is recorded."""
+        """A source's sections in the current collection — keys, classes and hashes — and what is recorded."""
         indexer = self.require()
         found = self.held(source_id) if self.server else None
         if found is None:
             return {"held": False, "ref": None, "commit": None, "sections": []}
         source = Source(source_id, found["kind"], "", found["ref"], found.get("spec_version", ""))
-        existing = indexer.existing(source)
+        existing = indexer.held(source)
         return {"held": True, "ref": found["ref"], "commit": found["commit"],
-                "sections": [{"path": k[0], "heading": list(k[1]), "occurrence": k[2], "hash": v[0]}
+                "sections": [{"path": k[0], "heading": list(k[1]), "occurrence": k[2], "hash": v[0], "cls": v[2]}
                              for k, v in sorted(existing.items())]}
 
     def push(self, body: Mapping[str, Any]) -> Task:
@@ -609,11 +609,11 @@ class Engine:
             if (recorded or None) != expected:
                 raise Conflict(f"{source.id}: the server is at {recorded or 'nothing'}, not "
                                f"{expected or 'nothing'} — read its list again")
-            existing = indexer.existing(source)
+            existing = indexer.held(source)
             for item in listed:
                 held = existing.get(item.key)
-                if item.text is None and (held is None or held[0] != item.hash):
-                    raise Conflict(f"{item.path}: the server lacks the section of hash {item.hash[:12]}, and its "
+                if item.text is None and (held is None or (held[0], held[2]) != (item.hash, item.cls)):
+                    raise Conflict(f"{item.path}: the server lacks the {item.cls} section of hash {item.hash[:12]}, and its "
                                    "text was not sent — read its list again")
             task = Task(uuid.uuid4().hex, "push", source=source.id)
             self.busy[key] = task.id
