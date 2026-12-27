@@ -125,12 +125,12 @@ jobs:
           docker run -d --name qdrant -p 6333:6333 qdrant/qdrant:v1.20.2
           for _ in $(seq 1 30); do curl -fs http://localhost:6333/ > /dev/null && exit 0; sleep 1; done
           docker logs qdrant; exit 1
-      - name: Run the contract suite
+      - name: Run the contract suite, the backend's own and a setup of the bench
         working-directory: memory
         shell: bash
         env:
           CORTEX_MEMORY_TEST_QDRANT_URL: ${{ matrix.server && 'http://localhost:6333' || '' }}
-        run: python -m unittest tests.contract.test_vector_store -v
+        run: python -m unittest tests.contract.test_vector_store tests.test_qdrant_store tests.test_sweep -v
 
   # The one check the ruleset requires of this workflow, by a name no matrix changes: it passes
   # when each job it needs passed or was skipped, and fails on any other result — `abandoned` too,
