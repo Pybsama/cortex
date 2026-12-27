@@ -1,5 +1,6 @@
 """Sources, what each holds, and a project's view of them (ADR-016 §3.4)."""
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -11,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "memory"))
 sys.path.insert(0, str(ROOT / "core"))
 
-from cortex_memory.sources import (SourceError, Tree, commit_tree, normalise_remote,   # noqa: E402
-                                   project_sources, select, source_for, working_tree)
+from cortex_memory.sources import (SourceError, Tree, commit_tree, local_source,       # noqa: E402
+                                   normalise_remote, project_sources, select, source_for, working_tree)
 
 ONE = "github.com/xod-labs/cortex"
 
@@ -229,6 +230,43 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual([files for _, files in held.values()], [{"project-context.md": "cascade"}])
                 self.assertEqual(source_for(root / "cortex", self.env).ref,
                                  f"local:{(root / 'cortex').resolve().as_posix()}", "its text is no other project's")
+
+    @unittest.skipIf(os.name == "nt", "a link needs a privilege on Windows")
+    def test_a_link_is_never_read(self):
+        outside = Path(self.tmp.name) / "outside"
+        write(outside, {"secret.md": "# Secret", "roles/r.md": "# Secret role"})
+        root = repo(Path(self.tmp.name) / "linked", "git@github.com:org/linked.git",
+                    {"docs/a.md": "# A", "docs/sub/b.md": "# B", ".gitignore": "/project-context.md\n"})
+        for link, target in (("docs/tracked.md", "secret.md"), ("docs/untracked.md", "secret.md"),
+                             ("project-context.md", "secret.md"), ("agents", ".")):
+            os.symlink(outside / target, root / link)
+            if link == "docs/tracked.md":
+                git(root, "add", "docs/tracked.md")
+                git(root, "commit", "-q", "-m", "a link")
+        source = source_for(root, self.env)
+        self.assertEqual(dict(select(commit_tree(source, "HEAD")).files), {"docs/a.md": "docs", "docs/sub/b.md": "docs"})
+        os.rename(root / "docs/sub", outside / "sub")                 # a tracked file, now behind a link
+        os.symlink(outside / "sub", root / "docs/sub")
+        self.assertEqual(dict(select(working_tree(source)).files), {"docs/a.md": "docs"})
+        self.assertEqual(working_tree(local_source(root)).paths, [])
+
+    def test_a_junction_is_never_read(self):
+        """Real on Windows, played elsewhere: there `is_symlink` says no of one."""
+        outside = Path(self.tmp.name) / "outside"
+        write(outside, {"roles/r.md": "# Secret role"})
+        plain = Path(self.tmp.name) / "plain"
+        write(plain, {"project-overview.md": "# Me"})
+        root = repo(Path(self.tmp.name) / "linked", "git@github.com:org/linked.git", {".gitignore": "/agents\n"})
+        played = mock.patch.object(os.path, "isjunction", lambda p: Path(p).name == "agents", create=True)
+        for project in (plain, root):
+            if os.name == "nt":
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(project / "agents"), str(outside)], check=True,
+                               capture_output=True)
+            else:
+                write(project / "agents", {"roles/r.md": "# Secret role"})
+        with contextlib.nullcontext() if os.name == "nt" else played:
+            self.assertEqual(working_tree(local_source(plain)).paths, ["project-overview.md"])
+            self.assertEqual(working_tree(local_source(root)).paths, [])
 
     def test_a_folder_in_no_repository_is_read_with_the_root_s(self):
         root = Path(self.tmp.name) / "plain"

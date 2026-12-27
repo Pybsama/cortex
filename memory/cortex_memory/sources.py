@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import tomllib
 from dataclasses import dataclass, field
@@ -210,6 +211,18 @@ class Tree:
         return cached
 
 
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or a junction of Windows: `cortex sync` makes one for `cortex/` in link mode."""
+    if path.is_symlink():
+        return True
+    if hasattr(os.path, "isjunction"):                    # Python 3.12
+        return os.path.isjunction(path)
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", None) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    except OSError:
+        return False
+
+
 def _walk(root: Path, skip_repositories: bool) -> List[str]:
     found = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -217,14 +230,14 @@ def _walk(root: Path, skip_repositories: bool) -> List[str]:
         keep = []
         for name in sorted(dirnames):
             child = here / name
-            if name in _SKIPPED_DIRS or child.is_symlink():
+            if name in _SKIPPED_DIRS or _is_link(child):
                 continue
             if skip_repositories and (child / ".git").exists():
                 continue                      # a repository of its own: a source of its own
             keep.append(name)
         dirnames[:] = keep
         for name in sorted(filenames):
-            if not (here / name).is_symlink():
+            if not _is_link(here / name):
                 found.append((here / name).relative_to(root).as_posix())
     return found
 
@@ -234,10 +247,23 @@ _CASCADE = (*(f":(glob)**/{name}" for name in (*CONTEXT_FILES, SPEC_COPY)),
             *(f":(glob)**/agents/**/*{suffix}" for suffix in MARKDOWN))
 
 
+def _unlinked(root: Path, paths: Iterable[str]) -> List[str]:
+    """The files of ``paths`` that are neither a link nor behind one: a link may lead out of the
+    repository, and git holds its target's name, not its text."""
+    links: Dict[Path, bool] = {root: False}
+
+    def linked(path: Path) -> bool:
+        if path not in links:
+            links[path] = linked(path.parent) or _is_link(path)
+        return links[path]
+    return [p for p in paths if not linked(root / p) and (root / p).is_file()]
+
+
 def _ignored(root: Path) -> List[str]:
     """The files of the cascade that the repository at ``root`` ignores, its dependency trees left out."""
     listed = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *_CASCADE)
-    return [p for p in (listed or "").split("\0") if p and not _SKIPPED_DIRS.intersection(p.split("/"))]
+    return _unlinked(root, (p for p in (listed or "").split("\0")
+                            if p and not _SKIPPED_DIRS.intersection(p.split("/"))))
 
 
 def working_tree(source: Source) -> Tree:
@@ -247,7 +273,7 @@ def working_tree(source: Source) -> Tree:
     root = Path(source.root)
     if source.kind == "git":
         listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-        paths = [p for p in (listed or "").split("\0") if p and not p.endswith("/") and (root / p).is_file()]
+        paths = _unlinked(root, (p for p in (listed or "").split("\0") if p))
     elif source.kind == "local" and _repository(root)[1] is not None and not (root / SPEC_COPY).is_file():
         paths = _ignored(root)
     else:
@@ -259,7 +285,7 @@ def commit_tree(source: Source, commit: str) -> Tree:
     """A repository's files at ``commit``, read with ``git show``: neither an uncommitted change
     nor an ignored file is in it."""
     root = Path(source.root)
-    listed = _git(root, "ls-tree", "-r", "-z", "--name-only", commit)
+    listed = _git(root, "ls-tree", "-r", "-z", commit)                 # "<mode> <type> <hash>\t<path>"
     if listed is None:
         raise SourceError(f"{source.id}: commit {commit} is not in {root}")
 
@@ -267,7 +293,8 @@ def commit_tree(source: Source, commit: str) -> Tree:
         done = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{rel}"], capture_output=True, check=True)
         return done.stdout
 
-    return Tree([p for p in listed.split("\0") if p], read)
+    entries = (entry.split("\t", 1) for entry in listed.split("\0") if entry)
+    return Tree([path for meta, path in entries if meta.startswith("100")], read)      # a file: no link, no submodule
 
 
 # -- what a source holds -----------------------------------------------------------------------
