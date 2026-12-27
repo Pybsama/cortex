@@ -163,6 +163,20 @@ class OpenAICompatibleTest(unittest.TestCase):
     def test_requests_grow_while_the_endpoint_is_fast(self):
         self.make().embed_documents([str(i) for i in range(150)])
         self.assertEqual([len(body["input"]) for _, _, body in _Endpoint.seen], [8, 16, 32, 64, 30])
+        _Endpoint.seen = []
+        embedder = self.make(batch=10)
+        embedder.embed_documents(["x"] * 3)                       # says nothing of a full request's time
+        embedder.embed_documents(["x"] * 30)
+        self.assertEqual([len(body["input"]) for _, _, body in _Endpoint.seen], [3, 8, 10, 10, 2])
+
+    def test_requests_shrink_before_they_time_out(self):
+        embedder = self.make(timeout=6.0)
+        with mock.patch.object(module, "time", mock.Mock(monotonic=mock.Mock(side_effect=[0.0, 2.5, 3.0, 4.0]))):
+            embedder.embed_documents(["x"] * 12)
+        self.assertEqual([len(body["input"]) for _, _, body in _Endpoint.seen], [8, 4])
+        self.assertEqual(embedder._size, 4, "neither slow nor fast: kept")
+        with self.assertRaisesRegex(EmbedderError, "timeout is a positive number"):
+            self.make(timeout=0)
 
     def test_a_slow_endpoint_is_sent_less(self):
         embedder = self.make(model="slow", timeout=0.6)
@@ -297,6 +311,21 @@ class PinnedModelTest(unittest.TestCase):
                     self.assertRegex(spec.revision, "^[0-9a-f]{40}$")
                     self.assertTrue(spec.files and spec.dimension and spec.pooling in ("CLS", "MEAN"))
 
+    def test_a_pinned_model_is_named_to_fastembed_as_its_card_says(self):
+        for name, pooling in ((DEFAULT_MODEL, "CLS"), ("MongoDB/voyage-4-nano", "MEAN")):
+            spec, fastembed, described = MODELS[name], mock.Mock(), mock.Mock(PoolingType={"CLS": "CLS", "MEAN": "MEAN"})
+            fastembed.TextEmbedding.list_supported_models.return_value = [{"model": "another"}]
+            with self.subTest(model=name), mock.patch.dict(sys.modules, {
+                    "fastembed": fastembed, "fastembed.common": mock.Mock(), "fastembed.common.model_description": described}):
+                module._register(spec)
+                given = fastembed.TextEmbedding.add_custom_model.call_args.kwargs
+                self.assertEqual((given["model"], given["pooling"], given["normalization"], given["dim"]),
+                                 (name, pooling, True, spec.dimension))
+                self.assertEqual((given["model_file"], *given["additional_files"]), spec.files)
+                fastembed.TextEmbedding.list_supported_models.return_value = [{"model": name.upper()}]
+                module._register(spec)
+                self.assertEqual(fastembed.TextEmbedding.add_custom_model.call_count, 1, "once a process")
+
     def test_a_folder_already_filled_asks_the_network_nothing(self):
         spec = MODELS[DEFAULT_MODEL]
         with tempfile.TemporaryDirectory() as cache:
@@ -314,6 +343,11 @@ class PinnedModelTest(unittest.TestCase):
             with self.assertRaisesRegex(EmbedderError, "CORTEX_MEMORY_MODELS"):
                 module._pinned(spec, cache)
             self.assertEqual(hub.snapshot_download.call_args.kwargs["revision"], spec.revision)
+            part = Path(hub.snapshot_download.call_args.kwargs["local_dir"]) / "config.json"      # a download cut short
+            part.parent.mkdir(parents=True)
+            part.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(EmbedderError, "CORTEX_MEMORY_MODELS"):
+                module._pinned(spec, cache)
             hub.snapshot_download.side_effect = None                            # it wrote nothing
             with self.assertRaisesRegex(EmbedderError, "lacks onnx/model.onnx"):
                 module._pinned(spec, cache)

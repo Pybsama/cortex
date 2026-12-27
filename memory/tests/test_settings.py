@@ -11,7 +11,7 @@ from unittest import mock
 import support  # noqa: F401 — the import path
 
 from cortex_memory import cli
-from cortex_memory.settings import SettingsError, load
+from cortex_memory.settings import SettingsError, load, model_settings
 
 
 class SettingsTest(unittest.TestCase):
@@ -52,6 +52,13 @@ class SettingsTest(unittest.TestCase):
                     self.assertIn(name, message)
                     self.assertNotIn("SECRET", message)
         self.assertEqual(load({"CORTEX_MEMORY_URL": "https://host:6390/"}).url, "https://host:6390")
+
+    def test_what_a_service_records_is_what_decides_its_vectors(self):
+        recorded = model_settings(load({}))
+        for name, value, same in (("CORTEX_MEMORY_EMBEDDER_TIMEOUT", "5", True), ("CORTEX_MEMORY_EMBEDDER_KEY_ENV", "K", True),
+                                  ("CORTEX_MEMORY_SPARSE", "off", False), ("CORTEX_MEMORY_EMBEDDER_WINDOW", "64", False)):
+            with self.subTest(name=name):
+                self.assertEqual(model_settings(load({name: value})) == recorded, same)
 
     def test_the_command_says_it_in_one_line(self):
         err = io.StringIO()

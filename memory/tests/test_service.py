@@ -177,8 +177,7 @@ if "serve" in sys.orig_argv:
 
     def test_a_command_s_flags_reach_the_service_it_starts(self):
         self.run_cli("--embedder-window", "64", "--sparse", "off", "index")
-        model = self.status()["model"]
-        self.assertIn("64", model, "the window given as a flag, not the test embedder's own")
+        self.assertEqual(self.status()["model"], "test:hashed-trigrams-64-w64", "the window given as a flag")
 
     def test_another_model_is_announced_then_served_after_a_stop(self):
         first = self.status()
@@ -191,7 +190,25 @@ if "serve" in sys.orig_argv:
         self.assertIn("no local service", self.run_cli("stop").stdout)
         after = self.run_cli("--embedder-window", "64", "index")
         self.assertEqual(after.stderr, "")
-        self.assertIn("64", json.loads(self.run_cli("--embedder-window", "64", "status", "--json").stdout)["model"])
+        served = json.loads(self.run_cli("--embedder-window", "64", "status", "--json").stdout)["model"]
+        self.assertEqual((first["model"], served), ("test:hashed-trigrams-64-w128", "test:hashed-trigrams-64-w64"))
+
+    def test_stop_signals_no_process_but_a_service_that_answers(self):
+        self.home.mkdir(parents=True)
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            write(self.home, {"service.json": json.dumps({"pid": other.pid, "port": free_port(), "token": "x",
+                                                          "instance": "gone"})})
+            self.assertIn("no local service", self.run_cli("stop").stdout)
+            self.assertIsNone(other.poll(), "a process that took the service's number was stopped")
+        finally:
+            (self.home / "service.json").unlink()
+            other.kill()
+            other.wait()
+        self.env["CORTEX_MEMORY_URL"] = f"http://127.0.0.1:{free_port()}"
+        refused = self.run_cli("stop", check=False)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("names a server", refused.stderr)
 
     def test_a_record_whose_process_is_gone_is_replaced(self):
         self.home.mkdir(parents=True)
