@@ -13,8 +13,8 @@ name: memory publish
 #   pushed when the component's version or the core's moved, under `<component>-core<core>`, never
 #   twice, and the component's `X.Y` moves to it.
 # - A pre-release publishes to TestPyPI only, each moved distribution as a development release of
-#   its version numbered by this run — `0.2.0.dev41` —, a component whose core moves requiring that
-#   core exactly. The image is pushed under the candidate's tag alone.
+#   its version numbered by this run — `0.2.0.dev41` —, a component that moves with its core
+#   requiring that core exactly. The image is pushed under the candidate's tag alone.
 #
 # Wheels and image are attested, never attached to the release: it is immutable, and the guard
 # expects its seven assets. A failed run burns nothing: run it again; it skips what is there.

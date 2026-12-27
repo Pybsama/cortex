@@ -10,7 +10,7 @@
         version this release moves — PyPI does not hold it, or holds it since the previous release:
         a run of this publication put it there —, and leave the others alone. The tag alone says which index: X.Y.Z goes to
         PyPI, any other is a candidate, for TestPyPI, where a version PyPI does not hold becomes
-        X.Y.Z.devRUN, and a component whose core moves requires that core exactly.
+        X.Y.Z.devRUN, and a component that moves with its core requires that core exactly.
     distributions.py set-versions PLAN.json
         Write the plan's versions into the pyproject.toml files, before building.
     distributions.py wheels PLAN.json --out FOLDER
@@ -138,7 +138,9 @@ def plan(root: Path, *, tag: str, run: int = 0,
         result[dist.name] = {"pyproject": dist.pyproject, "version": version, "moved": moved, "build": moved or again,
                              "publish": f"{version}.dev{dev}" if (dev is not None and moved) else version}
     core = result[CORE.name]
-    result[MEMORY.name]["core_pin"] = f"=={core['publish']}" if (dev is not None and core["moved"]) else ""
+    # A component that did not move is the one PyPI serves, whatever its core does: never pinned.
+    result[MEMORY.name]["core_pin"] = f"=={core['publish']}" if (
+        dev is not None and core["moved"] and result[MEMORY.name]["moved"]) else ""
     result["image_tag"] = f"{result[MEMORY.name]['publish']}-core{core['publish']}"
     major, minor = result[MEMORY.name]["version"].split(".")[:2]
     result["image_line"] = "" if dev is not None else f"{major}.{minor}"

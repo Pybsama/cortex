@@ -124,14 +124,21 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(chosen["image_tag"], "0.1.0-core0.2.0")
         self.assertEqual(chosen["image_line"], "0.1")
 
-    def test_a_candidate_is_a_development_release_and_pins_a_moved_core(self):
-        chosen = d.plan(self.root, tag="1.12.0-rc.1", run=41, lookup=pypi({("xodlabs-cortex-memory", "0.1.0")}))
-        self.assertEqual(chosen["xodlabs-cortex-core"]["publish"], "0.2.0.dev41")
-        self.assertEqual(chosen["xodlabs-cortex-memory"]["publish"], "0.1.0")
-        self.assertEqual(chosen["image_tag"], "0.1.0-core0.2.0.dev41")
+    def test_a_candidate_that_moves_both_pins_its_core(self):
+        chosen = d.plan(self.root, tag="1.12.0-rc.1", run=41, lookup=pypi(set()))
+        self.assertEqual(chosen["image_tag"], "0.1.0.dev41-core0.2.0.dev41")
         d.set_versions(self.root, chosen)
         self.assertIn('version = "0.2.0.dev41"', (self.root / "core/pyproject.toml").read_text())
-        self.assertIn('"xodlabs-cortex-core==0.2.0.dev41"', (self.root / "memory/pyproject.toml").read_text())
+        memory = (self.root / "memory/pyproject.toml").read_text()
+        self.assertIn('version = "0.1.0.dev41"', memory)
+        self.assertIn('"xodlabs-cortex-core==0.2.0.dev41"', memory)
+
+    def test_a_candidate_that_moves_the_core_alone_leaves_the_component(self):
+        before = (self.root / "memory/pyproject.toml").read_text()
+        chosen = d.plan(self.root, tag="1.12.0-rc.1", run=41, lookup=pypi({("xodlabs-cortex-memory", "0.1.0")}))
+        self.assertEqual(chosen["image_tag"], "0.1.0-core0.2.0.dev41")
+        d.set_versions(self.root, chosen)
+        self.assertEqual((self.root / "memory/pyproject.toml").read_text(), before)
 
 
     def test_the_tag_alone_says_which_index(self):
