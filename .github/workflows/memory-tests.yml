@@ -205,7 +205,8 @@ jobs:
           CORTEX_MEMORY_EMBEDDER: testing
         run: |
           cli="$RUNNER_TEMP/venv/bin/cortex-memory"
-          "$cli" --version
+          version=$(python -c 'import tomllib; print(tomllib.load(open("memory/pyproject.toml", "rb"))["project"]["version"])')
+          test "$("$cli" --version)" = "cortex-memory $version"
           "$cli" index
           "$cli" search "who pins the version" --limit 3
           "$cli" status
