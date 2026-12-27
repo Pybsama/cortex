@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -284,6 +285,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("DIGEST: ${{ steps.push.outputs.digest }}", tags)
         for step in (build, attest, tags):
             self.assertIn("if: steps.exists.outputs.pushed != 'true'", step)
+
+    def test_the_image_a_pull_request_builds_is_the_one_published(self):
+        tests = (Path(__file__).resolve().parents[3] / "workflows" / "memory-tests.yml").read_text(encoding="utf-8")
+        job = tests.split("\n  published-image:\n")[1].split("\n  summary:\n")[0]
+        platforms, = re.findall(r"platforms: (\S+)", self.text)
+        self.assertIn(f"docker buildx build -f memory/Dockerfile --platform {platforms} .", job)
+        self.assertNotIn("BAKE_MODEL", job + self.text)
+        self.assertRegex(tests, r"needs: \[changes, .*published-image.*\]")
+
+    def test_the_model_is_loaded_by_the_machine_that_builds(self):
+        dockerfile = (Path(__file__).resolve().parents[4] / "memory" / "Dockerfile").read_text(encoding="utf-8")
+        stage, = [s for s in dockerfile.split("\nFROM ") if "build_embedder(load())" in s]
+        self.assertTrue(stage.startswith("--platform=$BUILDPLATFORM "), stage.splitlines()[0])
 
     def test_the_image_s_job_runs_when_a_version_moved(self):
         self.assertTrue(self.text.split("\n  image:\n")[1].startswith(

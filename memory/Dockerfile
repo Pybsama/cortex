@@ -7,15 +7,28 @@
 # It installs its dependencies from image.lock, versions and hashes pinned, then the core and the
 # component from this tree, without resolving anything again.
 
-FROM python:3.12-slim AS wheels
+FROM --platform=$BUILDPLATFORM python:3.12-slim AS wheels
 WORKDIR /src
 COPY core/ core/
 COPY memory/ memory/
 RUN python -m pip wheel --no-cache-dir --no-deps --wheel-dir /wheels ./core ./memory
 
-FROM python:3.12-slim
+# The model's files are the same on every platform: they are fetched, and loaded once, by the
+# machine that builds — never by an emulated one, where loading a model can crash.
+FROM --platform=$BUILDPLATFORM python:3.12-slim AS model
 # BAKE_MODEL=0 builds an image without the model, for the image's own tests in CI.
 ARG BAKE_MODEL=1
+COPY memory/image.lock /tmp/image.lock
+COPY --from=wheels /wheels /tmp/wheels
+RUN mkdir -p /opt/models \
+    && if [ "$BAKE_MODEL" = "1" ]; then \
+         python -m pip install --no-cache-dir --require-hashes --no-deps -r /tmp/image.lock \
+         && python -m pip install --no-cache-dir --no-deps /tmp/wheels/*.whl \
+         && CORTEX_MEMORY_HOME=/tmp/bake CORTEX_MEMORY_MODELS=/opt/models \
+            python -c "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load; build_embedder(load())"; \
+       fi
+
+FROM python:3.12-slim
 ENV CORTEX_MEMORY_HOME=/data \
     CORTEX_MEMORY_MODELS=/opt/models \
     PYTHONUNBUFFERED=1 \
@@ -25,12 +38,8 @@ RUN python -m pip install --no-cache-dir --require-hashes --no-deps -r /tmp/imag
 COPY --from=wheels /wheels /tmp/wheels
 RUN python -m pip install --no-cache-dir --no-deps /tmp/wheels/*.whl && rm -rf /tmp/wheels \
     && python -m pip check
-RUN useradd --system --uid 10001 --home-dir /data cortex && mkdir -p /data /opt/models \
-    && if [ "$BAKE_MODEL" = "1" ]; then \
-         CORTEX_MEMORY_HOME=/tmp/bake python -c "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load; build_embedder(load())" \
-         && rm -rf /tmp/bake; \
-       fi \
-    && chown -R cortex /data /opt/models
+RUN useradd --system --uid 10001 --home-dir /data cortex && mkdir -p /data && chown cortex /data
+COPY --from=model --chown=cortex /opt/models /opt/models
 USER cortex
 VOLUME /data
 EXPOSE 6390

@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.changes.outputs.run }}
+      image: ${{ steps.image.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +47,21 @@ jobs:
             .github/actions/changes/**
             .github/actions/distributions/**
             .github/workflows/memory-tests.yml
+            .github/workflows/memory-publish.yml
+      # What decides the published image, apart from the component's own code: how it is built, its
+      # dependencies, and the model it holds.
+      - id: image
+        uses: ./.github/actions/changes
+        with:
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          head: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          paths: |
+            memory/Dockerfile
+            memory/image.lock
+            memory/pyproject.toml
+            core/pyproject.toml
+            memory/cortex_memory/settings.py
+            memory/cortex_memory/embedders.py
             .github/workflows/memory-publish.yml
 
   test:
@@ -223,13 +239,32 @@ jobs:
       - name: Build the image and check its access
         run: bash memory/tests/image.sh
 
+  # The image as a release publishes it (memory-publish.yml): both platforms, its model inside.
+  # Pushed nowhere, and the model loaded with no network. Gigabytes: only when what decides it changed.
+  published-image:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    name: image, as published
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build it for both platforms
+        run: docker buildx build -f memory/Dockerfile --platform linux/amd64,linux/arm64 .
+      - name: Load its model, offline
+        run: |
+          docker buildx build -f memory/Dockerfile --platform linux/amd64 --load -t cortex-memory:published .
+          docker run --rm --network none --entrypoint python cortex-memory:published -c \
+            "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load; print(build_embedder(load())[0].embed_query('offline')[:3])"
+
   # The one check the ruleset requires of this workflow, by a name no matrix changes: it passes
   # when each job it needs passed or was skipped, and fails on any other result — `abandoned` too,
   # which GitHub gives a job no runner took (ADR-009 §3.10, #236).
   summary:
     name: memory tests
     if: always()
-    needs: [changes, test, windows, qdrant, service, wheels, image]
+    needs: [changes, test, windows, qdrant, service, wheels, image, published-image]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed, or was skipped
