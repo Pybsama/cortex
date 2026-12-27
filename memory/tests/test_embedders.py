@@ -10,8 +10,10 @@ import os
 import sys
 import threading
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "memory"))
@@ -102,6 +104,34 @@ class OpenAICompatibleTest(unittest.TestCase):
             self.make(model="missing").embed_query("x")
         with self.assertRaises(EmbedderError):
             OpenAICompatibleEmbedder("ftp://host", "m")
+
+    def test_no_error_shows_the_key(self):
+        os.environ["CORTEX_TEST_EMBEDDER_KEY"] = "sk-SECRET\n"                   # as `echo` leaves it in a file
+        self.make().embed_query("x")
+        self.assertEqual(_Endpoint.seen[-1][1], "Bearer sk-SECRET")
+        for key in ("sk-SECRET\nsecond line", "sk-SECRET\u2019"):
+            os.environ["CORTEX_TEST_EMBEDDER_KEY"] = key
+            with self.subTest(key=key), self.assertRaises(EmbedderError) as refused:
+                self.make().embed_query("x")
+            self.assertIn("$CORTEX_TEST_EMBEDDER_KEY", str(refused.exception))
+            self.assertNotIn("SECRET", str(refused.exception))
+        # Whatever the library says of a request it could not send stays out of the error.
+        os.environ["CORTEX_TEST_EMBEDDER_KEY"] = "sk-SECRET"
+        said = ValueError("Invalid header value b'Bearer sk-SECRET'")
+        for error in (said, urllib.error.URLError(said), urllib.error.URLError("sk-SECRET")):
+            with self.subTest(error=error), self.assertRaises(EmbedderError) as failed, \
+                    mock.patch("urllib.request.OpenerDirector.open", side_effect=error):
+                self.make().embed_query("x")
+            self.assertNotIn("SECRET", str(failed.exception))
+        with self.assertRaises(EmbedderError) as unreachable:
+            OpenAICompatibleEmbedder("http://127.0.0.1:9", "m", key_env="CORTEX_TEST_EMBEDDER_KEY").embed_query("x")
+        self.assertIn("refused", str(unreachable.exception), "why it failed is still said")
+
+    def test_a_url_holding_a_secret_is_refused_and_not_shown(self):
+        for url in ("http://user:SECRET@host", "https://host/v1?key=SECRET", "htp://user:SECRET@host"):
+            with self.subTest(url=url), self.assertRaises(EmbedderError) as refused:
+                OpenAICompatibleEmbedder(url, "m")
+            self.assertNotIn("SECRET", str(refused.exception))
 
 
 @unittest.skipUnless(os.environ.get("CORTEX_MEMORY_TEST_MODELS"), "set CORTEX_MEMORY_TEST_MODELS to run the models")

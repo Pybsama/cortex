@@ -23,6 +23,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from cortex_core.vectors import SparseVector
 
+from .transport import header_secret, reason
+
 
 class EmbedderError(Exception):
     """An embedder that cannot run: its message names what failed and what to do."""
@@ -170,14 +172,20 @@ class OpenAICompatibleEmbedder:
             raise EmbedderError(f"the external embedder's window is a positive number of tokens, not {window}")
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise EmbedderError(f"the external embedder's URL is http(s)://host[:port][/path], not {url!r}")
+            raise EmbedderError("the external embedder's URL is http(s)://host[:port][/path]")
+        if "@" in parsed.netloc or parsed.query or parsed.fragment:     # it is shown, in errors and by status
+            raise EmbedderError("the external embedder's URL holds no credentials and no query: its key goes in "
+                                "the environment variable that key_env names")
         path = parsed.path.rstrip("/")
         if not path.endswith("/embeddings"):
             path = (path if path.endswith("/v1") else path + "/v1") + "/embeddings"
         self._endpoint = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
         self._model_name = model
-        self._key_env = key_env
-        if key_env and not os.environ.get(key_env):
+        try:
+            self._key = header_secret(os.environ.get(key_env, ""), f"${key_env}") if key_env else ""
+        except ValueError as error:
+            raise EmbedderError(f"the external embedder's key: {error}") from None
+        if key_env and not self._key:
             raise EmbedderError(f"the external embedder's key is read from ${key_env}, which is not set")
         self._timeout = timeout
         self._batch = batch
@@ -224,8 +232,8 @@ class OpenAICompatibleEmbedder:
     def _post(self, texts: Sequence[str]) -> List[Tuple[float, ...]]:
         body = json.dumps({"model": self._model_name, "input": list(texts)}).encode("utf-8")
         headers = {"Content-Type": "application/json"}
-        if self._key_env:
-            headers["Authorization"] = f"Bearer {os.environ.get(self._key_env, '')}"
+        if self._key:
+            headers["Authorization"] = f"Bearer {self._key}"
         request = urllib.request.Request(self._endpoint, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=self._timeout) as response:
@@ -233,7 +241,7 @@ class OpenAICompatibleEmbedder:
         except urllib.error.HTTPError as error:
             raise EmbedderError(f"{self._endpoint} answered {error.code}: check the model's name and the key") from None
         except (urllib.error.URLError, OSError, ValueError) as error:
-            raise EmbedderError(f"{self._endpoint} could not be read ({error}): check its URL") from None
+            raise EmbedderError(f"{self._endpoint} could not be read ({reason(error)}): check its URL") from None
         try:
             data = sorted(answer["data"], key=lambda item: item["index"])
             vectors = [tuple(float(x) for x in item["embedding"]) for item in data]

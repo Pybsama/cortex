@@ -21,6 +21,8 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 from cortex_core.vectors import (RRF_K, CollectionInfo, Filter, Hit, Point, Query, VectorStoreError,
                                  cosine, list_depth)
 
+from .transport import header_secret
+
 DENSE = "dense"
 SPARSE = "sparse"
 ID_FIELD = "_cortex_id"
@@ -62,6 +64,10 @@ class QdrantVectorStore:
             except ImportError as error:                               # pragma: no cover
                 raise VectorStoreError("the qdrant backend needs qdrant-client 1.20.0 or later") from error
             if url:
+                try:
+                    api_key = header_secret(api_key or "", "the qdrant server's key") or None
+                except ValueError as error:
+                    raise VectorStoreError(str(error)) from None
                 client = QdrantClient(url=url, api_key=api_key)
             elif path:
                 client = QdrantClient(path=path)
