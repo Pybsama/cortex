@@ -179,6 +179,12 @@ def cmd_search(settings, args) -> int:
     return 0
 
 
+def _size(size: Optional[int]) -> str:
+    if size is None:
+        return "on the qdrant server"
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.1f} MB"
+
+
 def cmd_status(settings, args) -> int:
     client = connect(settings)
     data = client.request("POST", "/v1/status", {"sources": _sources(settings, args)})
@@ -187,12 +193,19 @@ def cmd_status(settings, args) -> int:
         return 0
     echo(f"cortex-memory {data['version']} (API {data['api']}), {data['mode']} — model {data['model']} "
          f"({data['model_state']}), sparse {data['sparse']}")
+    service, disk = data.get("service"), data["disk"]
+    if service:
+        echo(f"  service: process {service['pid']} at {client.base}, since {service['started']}; data in {service['home']}")
+    echo(f"  on disk: index {_size(disk['index'])}, models {_size(disk['models'])}")
     for c in data["collections"]:
         echo(f"  collection {c['name']}: {c['points']} points{' (current)' if c['current'] else ''}")
     for s in data["sources"]:
         role = s.get("role", "") + (f" @{s['alias']}" if s.get("alias") else "")
         echo(f"  {s['id']} [{role or '—'}] {s['ref'] or 'spec'}: {s['cascade']} cascade, {s['docs']} docs"
-             + (f", at {s['commit'][:12]}" if s.get("commit") else ""))
+             + (f", at {s['commit'][:12]}" if s.get("commit") else "")
+             + (f", indexed {s['indexed_at']}" if s.get("indexed_at") else ", not indexed yet"))
+        if s.get("skipped", {}).get("count"):
+            echo(f"    {s['skipped']['count']} layer files skipped: {s['skipped']['why']}")
     for warning in data["warnings"]:
         echo(f"  warning: {warning}")
     return 0

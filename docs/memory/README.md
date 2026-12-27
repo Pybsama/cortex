@@ -29,7 +29,7 @@ After that, only what changed is embedded again.
 | `cortex-memory index --drop-stale` | removes what no checkout on this machine still reads, and other models' collections; on a qdrant server, only the points of this machine's checkouts that are gone |
 | `cortex-memory index --drop-source ID` | removes one source's points; on a server, needs the index token |
 | `cortex-memory search QUERY [--limit N] [--layer L] [--service ALIAS] [--class C] [--json]` | searches the project's sources; `--layer` is `spec`, `team`, `service`, `developer` or `docs` |
-| `cortex-memory status [--json]` | lists collections, the model, and points per source and class |
+| `cortex-memory status [--json]` | lists the service, the size on disk, collections, the model, and per source its points per class, its last indexing and how many layer files it skipped |
 | `cortex-memory serve [--host H] [--port P]` | runs the service in the foreground, as the image does |
 | `cortex-memory mcp` | serves the agent's tools over stdio, for an IDE you configure by hand |
 | `cortex-memory bench …` | runs [the bench](bench.md) |
@@ -58,8 +58,8 @@ A service whose folder holds several repositories gives several sources under on
   cascade = ["."]
   ```
 
-  Without either, only files that open with the overlay header count. `index` and `status` list
-  the files they skipped and why.
+  Without either, only files that open with the overlay header count. `index` lists the files it
+  skipped and why, and `status` says how many.
 - To name other docs roots, commit them in the same file:
 
   ```toml

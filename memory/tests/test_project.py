@@ -8,8 +8,11 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from support import repository, requires_service, write
+
+from cortex_memory import engine as engine_module
 
 TEAM = {
     "cortex-memory.toml": 'cascade = ["."]\n',
@@ -94,6 +97,23 @@ class WorkspaceTest(unittest.TestCase):
         _, reports = self.index(root)
         skipped = [p for p, _ in reports["example.test/team/agents"]["skipped"]]
         self.assertEqual(sorted(skipped), ["capabilities/compliance/gdpr.md", "workflows/release.md"])
+        rows = {row["id"]: row for row in self.engine.status()["sources"]}
+        team = rows["example.test/team/agents"]["skipped"]
+        self.assertEqual(team["count"], 2)
+        self.assertEqual(team["why"].count('cascade = ["."]'), 1, "each reason once, and the line to commit")
+        self.assertEqual(rows[root.resolve().as_posix()]["skipped"], {"count": 0, "why": ""})
+
+    def test_status_says_when_each_source_was_last_indexed(self):
+        root = self.workspace("ws")
+        with mock.patch.object(engine_module, "now", return_value="2026-01-01T00:00:00+00:00"):
+            self.index(root)
+        dates = lambda: {row["indexed_at"] for row in self.engine.status()["sources"]}      # noqa: E731
+        self.assertEqual(dates(), {"2026-01-01T00:00:00+00:00"})
+        with mock.patch.object(engine_module, "now", return_value="2026-01-02T00:00:00+00:00"):
+            self.searched(root)                                # a search reads its checkouts again
+        self.assertEqual(dates(), {"2026-01-02T00:00:00+00:00"})
+        never = {"id": "example.test/never", "ref": "local:/never"}
+        self.assertNotIn("indexed_at", self.engine.status([never])["sources"][0])
 
     def test_two_workspaces_reading_one_repository_index_the_same_sections(self):
         from cortex_memory.push import listing

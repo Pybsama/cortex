@@ -164,7 +164,8 @@ def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str
         sections, skipped = listing(tree, keep=keep)
         body = {"source": {"id": pushed.id, "kind": pushed.kind, "ref": pushed.ref,
                            "spec_version": pushed.spec_version},
-                "commit": commit, "expected": state["commit"] if state["held"] else None, "sections": sections}
+                "commit": commit, "expected": state["commit"] if state["held"] else None, "sections": sections,
+                "skipped": skipped}
         try:
             task = client.request("POST", "/v1/push", body, index=True, timeout=300.0)
         except ClientError as error:

@@ -17,6 +17,7 @@ FILES = {
     "agents/roles/reviewer.md": "# Reviewer\n\nReads the delta only.\n\n## Budget\n\nThree passes.\n",
     "docs/guide.md": "# Guide\n\nThe server holds committed text only.\n",
     "project-overview.md": "# Overview\n\nA team's repository.\n",
+    "roles/webserver.md": "# Ansible\n\nInstalls nginx.\n",
     ".gitignore": "docs/secret.md\n",
 }
 
@@ -129,6 +130,11 @@ class PushTest(ServerTest):
         first = self.held()
         self.assertEqual(first["commit"], git(self.work, "rev-parse", "HEAD"))
         self.assertEqual(first["ref"], "main")
+        row = request(self.url + "/v1/status", token=READ)[1]["sources"][0]
+        self.assertEqual(row["commit"], first["commit"])
+        self.assertIn("indexed_at", row)
+        self.assertEqual(row["skipped"]["count"], 1)
+        self.assertIn('cascade = ["."]', row["skipped"]["why"])
         commit = self.commit({"docs/guide.md": "# Guide\n\nThe server holds committed text, and nothing else.\n"})
         outcome, out = self.push()
         self.assertEqual(outcome, "pushed", out)

@@ -67,13 +67,34 @@ def write_json(path: Path, data, mode: int = 0o644) -> None:
     os.replace(tmp, path)
 
 
+def on_disk(folder: Path) -> int:
+    """What a folder's files hold, in bytes; a link counts for itself, not for what it names."""
+    total = 0
+    for at, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(at, name)).st_size
+            except OSError:                       # removed since it was listed
+                pass
+    return total
+
+
+def skipping(skipped: Sequence[Sequence[str]]) -> dict:
+    """How many layer files a source skipped, and why — each reason once."""
+    return {"count": len(skipped), "why": "; ".join(sorted({why for _, why in skipped}))}
+
+
 # -- the model and the store, from the settings ------------------------------------------------
+
+def models_folder(settings: Settings) -> Path:
+    return Path(settings.models) if settings.models else settings.home / "models"
+
 
 def build_embedder(settings: Settings):
     """The dense embedder and the sparse encoder the settings name. The local model loads for
     seconds: the service does it in the background, and answers ``status`` meanwhile."""
     language = SPARSE_CHOICES[settings.sparse]
-    cache = settings.models or str(settings.home / "models")
+    cache = str(models_folder(settings))
     if settings.embedder == TESTING_EMBEDDER:
         from .testing import HashEmbedder, HashSparseEncoder
         delay = float(os.environ.get("CORTEX_MEMORY_TESTING_DELAY", "0") or 0)
@@ -201,6 +222,7 @@ class Engine:
         self.settings = settings
         self.server = server
         self.instance = uuid.uuid4().hex
+        self.started = now()
         self.lock = threading.RLock()           # the state files, the locks of pushes
         self.writing = threading.RLock()        # one index, push or drop at a time
         self.store_lock = threading.RLock()     # every call to the store
@@ -263,12 +285,12 @@ class Engine:
         """On a server, what it records of a source in the current collection."""
         return self.state().get(self.collection, {}).get(source_id)
 
-    def _record(self, source: Source, commit: str) -> None:
+    def _record(self, source: Source, commit: str, skipped: dict) -> None:
         with self.lock:
             data = self.state()
             data.setdefault(self.collection, {})[source.id] = {
                 "ref": source.ref, "commit": commit, "kind": source.kind,
-                "spec_version": source.spec_version, "indexed_at": now()}
+                "spec_version": source.spec_version, "indexed_at": now(), "skipped": skipped}
             write_json(self.state_file, data)
 
     # -- tasks ---------------------------------------------------------------------------------
@@ -327,9 +349,9 @@ class Engine:
             recorded = self._recorded(source)
             if recorded:
                 docs = recorded["docs"]
-            self.require().index(source, working_tree(source), docs=docs)
+            report = self.require().index(source, working_tree(source), docs=docs)
             self.refreshed[key] = time.time()
-            self._remember(None if recorded else source.root, source, role, alias, docs)
+            self._remember(None if recorded else source.root, source, role, alias, docs, report)
 
     def _recorded(self, source: Source) -> Optional[dict]:
         """What ``checkouts.json`` holds of a checkout: the same in every project that names it."""
@@ -338,10 +360,11 @@ class Engine:
         return rows[0] if rows else None
 
     def _remember(self, project: Optional[str], source: Source, role: str, alias: str,
-                  docs: Optional[Sequence[str]]) -> None:
+                  docs: Optional[Sequence[str]], report: Report) -> None:
         """Record a checkout just read, in ``project`` and in each other that names it. One that a
         search read first is in none: its own folder stands for its project."""
-        facts = {"docs": None if docs is None else list(docs)}
+        facts = {"docs": None if docs is None else list(docs), "indexed_at": now(),
+                 "skipped": skipping(report.skipped)}
         with self.lock:
             data = self.state()
             key = (source.id, source.ref)
@@ -412,6 +435,11 @@ class Engine:
         from .qdrant_store import LOCAL_POINTS_MARK
         loaded = self.loaded
         data: Dict[str, Any] = {**self.brief(), "collections": [], "sources": [], "warnings": []}
+        home = self.settings.home
+        data["disk"] = {"index": None if self.settings.qdrant_url else on_disk(home / "index"),
+                        "models": on_disk(models_folder(self.settings))}
+        if not self.server:
+            data["service"] = {"pid": os.getpid(), "started": self.started, "home": str(home)}
         if self.store is None:
             return data
         infos = self.store.collections()
@@ -435,9 +463,9 @@ class Engine:
             for cls in CLASSES:
                 row[cls] = self.store.count(self.collection, Filter((
                     Match("source", source.id), Match("ref", source.ref), Match("class", cls))))
-            if self.server and source.id in state:
-                row["commit"] = state[source.id]["commit"]
-                row["indexed_at"] = state[source.id]["indexed_at"]
+            found = state.get(source.id) if self.server else self._recorded(source)
+            if found:                                          # else: named here, and never read yet
+                row.update({k: found[k] for k in ("commit", "indexed_at", "skipped") if k in found})
             data["sources"].append(row)
         return data
 
@@ -472,7 +500,7 @@ class Engine:
                 with self.writing:
                     report = indexer.index(source, working_tree(source), docs=docs, rebuild=rebuild)
                     self.refreshed[(source.id, source.ref)] = time.time()
-                    self._remember(project, source, role, alias, docs)
+                    self._remember(project, source, role, alias, docs, report)
                 row = asdict(report)
                 row.update(role=role, alias=alias, ref=source.ref)
                 task.reports.append(row)
@@ -560,6 +588,10 @@ class Engine:
                              str(s["hash"]), s.get("text")) for s in body.get("sections", [])]
         except (KeyError, TypeError, ValueError):
             raise Refused("each section is {path, heading, occurrence, cls, hash, text?}") from None
+        try:
+            skipped = skipping([(str(path), str(why)) for path, why in body.get("skipped") or []])
+        except (TypeError, ValueError):
+            raise Refused("`skipped` lists the layer files left out, each with why") from None
         for item in listed:
             if item.cls not in CLASSES:
                 raise Refused(f"{item.path}: class {item.cls!r} is cascade or docs")
@@ -591,7 +623,7 @@ class Engine:
                 with self.writing:
                     report = indexer.apply(source, listed, self._progress(task))
                 task.reports.append(asdict(report))
-                self._record(source, commit)        # once the task ends, and only then
+                self._record(source, commit, skipped)        # once the task ends, and only then
             finally:
                 with self.lock:
                     self.busy.pop(key, None)

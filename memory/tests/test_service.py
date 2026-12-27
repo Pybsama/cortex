@@ -70,6 +70,29 @@ class LocalServiceTest(unittest.TestCase):
         self.assertTrue(any(h["path"] == "docs/guide.md" for h in found["hits"]), found)
         self.assertEqual(found["hits"][0]["role"], "developer")
 
+    def test_status_shows_the_service_its_size_and_each_source(self):
+        write(self.project, {"roles/custom.md": "# Custom\n\nNo overlay header.\n"})
+        self.assertIn("not indexed yet", self.run_cli("status").stdout)
+        self.run_cli("index")
+        out = self.run_cli("status").stdout
+        record = self.record()
+        self.assertIn(f"process {record['pid']} at http://127.0.0.1:{record['port']}", out)
+        self.assertIn(str(self.home), out)
+        self.assertRegex(out, r"index \d+\.\d [MG]B, models 0\.0 MB")
+        self.assertRegex(out, r"1 cascade, 1 docs, indexed 20\d\d-")
+        self.assertIn("1 layer files skipped", out)
+        size = sum(f.lstat().st_size for f in (self.home / "index").rglob("*") if f.is_file())
+        self.assertGreater(size, 0)
+        write(self.home / "models", {"blob": "x" * 5000})
+        link = self.home / "models" / "model.onnx"            # as a model's folder names its files
+        link.symlink_to("blob")
+        self.assertEqual(self.status()["disk"], {"index": size, "models": 5000 + link.lstat().st_size})
+        stop(int(record["pid"]))
+        wait_until(lambda: self.record() is None)
+        write(self.home.parent / "shared", {"blob": "x" * 70})
+        self.env["CORTEX_MEMORY_MODELS"] = str(self.home.parent / "shared")
+        self.assertEqual(json.loads(self.run_cli("status", "--json").stdout)["disk"]["models"], 70)
+
     def test_a_first_search_reads_the_docs_roots_of_its_command(self):
         write(self.project, {"notes/a.md": "# Notes\n\nWhat answers by meaning.\n"})
         self.env["CORTEX_MEMORY_DOCS"] = "notes"
