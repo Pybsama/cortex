@@ -108,12 +108,13 @@ The local models, each with its maker:
 | `CORTEX_MEMORY_EMBEDDER_MODEL` | Maker | Size | Choose it for |
 |---|---|---|---|
 | `ibm-granite/granite-embedding-97m-multilingual-r2` | IBM | 0.4 GB | the default: fast, small |
+| `hotchpotch/bekko-embedding-v1-a8m` | hotchpotch, an individual | 0.2 GB | speed: about three and a half times faster to index, with recall the bench cannot tell from granite's |
 | `MongoDB/voyage-4-nano` | MongoDB (Voyage AI) | 1.4 GB | questions in one language on text in another; about four times slower to index, and 6 GB of memory. Its ONNX files are a community conversion |
 | `intfloat/multilingual-e5-large` | Microsoft | 2.2 GB | the first bench's choice; about eight times slower to index |
 | `sentence-transformers/paraphrase-multilingual-mpnet-base-v2`, `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Sentence Transformers | 1.0 and 0.2 GB | comparison only |
 | `minishlab/potion-multilingual-128M` | Minish Lab | 0.5 GB | a first index in seconds, with lower recall |
 
-The first two are pinned to one commit of their repository. Each model, at each window, has its own
+The first three are pinned to one commit of their repository. Each model, at each window, has its own
 collection: after a change, run `cortex-memory index` again. A local service that is already running
 keeps the settings it started with, until it stops.
 
