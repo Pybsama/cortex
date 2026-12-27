@@ -16,7 +16,8 @@ dependencies = [
     # Below 1.0.0 a minor marks a break: the core's minor is pinned.
     "xodlabs-cortex-core>=0.1,<0.2",
     "qdrant-client>=1.20.0",
-    "fastembed>=0.9.1",
+    # A minor of fastembed may load or pool a model otherwise, and move its vectors.
+    "fastembed>=0.9.1,<0.10",
     "mcp>=2.3,<3",
     "uvicorn>=0.30",
     "starlette>=0.40",

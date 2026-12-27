@@ -28,13 +28,15 @@ MINILM = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 MPNET = "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"
 E5 = "intfloat/multilingual-e5-large"
 POTION = "minishlab/potion-multilingual-128M"
+GRANITE = "ibm-granite/granite-embedding-97m-multilingual-r2"
+VOYAGE = "MongoDB/voyage-4-nano"
 
 #: Each model at the window it was trained on and, for the two paraphrase models, at 512 (§3.4).
-DENSE = ((MINILM, 128), (MINILM, 512), (MPNET, 128), (MPNET, 512), (E5, 512), (POTION, 512))
+DENSE = ((GRANITE, 512), (VOYAGE, 512), (MINILM, 128), (MINILM, 512), (MPNET, 128), (MPNET, 512), (E5, 512), (POTION, 512))
 #: BM25 with each stemmer the corpus could use, and miniCOIL, a control (§3.6).
 SPARSE = ("Qdrant/bm25@english", "Qdrant/bm25@french", "Qdrant/bm25@unstemmed", "Qdrant/minicoil-v1")
-#: Model sizes on disk, in GB, as fastembed 0.9.1 lists them: the last tie-break (§3.6).
-SIZE_GB = {MINILM: 0.22, MPNET: 1.0, E5: 2.24, POTION: 0.51}
+#: Model sizes on disk, in GB: the last tie-break (§3.6).
+SIZE_GB = {GRANITE: 0.39, VOYAGE: 1.41, MINILM: 0.22, MPNET: 1.0, E5: 2.24, POTION: 0.51}
 
 NONINFERIORITY = -0.15
 

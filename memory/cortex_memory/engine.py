@@ -112,6 +112,9 @@ def build_embedder(settings: Settings):
                           "CORTEX_MEMORY_EMBEDDER_MODEL")
         embedder = OpenAICompatibleEmbedder(settings.embedder_url, settings.embedder_model,
                                             window=settings.embedder_window or 512,
+                                            timeout=settings.embedder_timeout,
+                                            query_prefix=settings.embedder_query_prefix,
+                                            document_prefix=settings.embedder_document_prefix,
                                             key_env=settings.embedder_key_env or None)
     else:
         from .embedders import FastEmbedDense
