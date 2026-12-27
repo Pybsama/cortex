@@ -48,6 +48,11 @@ Each source is one repository, identified by its normalised `origin` remote, for
 
 A service whose folder holds several repositories gives several sources under one role.
 
+**What is not followed out of the project:** a link that its repository tracks, or a folder that a
+committed `cortex.toml` or `cortex.local.toml` names outside it. A clone would otherwise choose what is
+read on your machine. A link you made yourself, which git does not track, is followed for `agents/` and
+for the spec. The command names what it left out.
+
 **What a source holds:**
 - The class `cascade`: the layer folders of each `agents/` folder, plus `project-overview.md` and
   `project-context.md`.

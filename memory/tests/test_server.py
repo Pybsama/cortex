@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -331,6 +332,27 @@ class PushTest(ServerTest):
         lines = []
         self.assertEqual(push_source(self.client(), source, ref="", echo=lines.append), "pushed", lines)
         self.assertEqual(push_source(self.client(), source, ref="", echo=lines.append), "up to date", lines)
+
+    def test_a_project_s_copy_of_the_spec_is_pushed_from_the_store(self):
+        from cortex_memory.push import push_source
+        from cortex_memory.sources import source_for
+        home, copy, lines = self.base / "cortex-home", self.base / "ws" / "cortex", []
+        write(copy, {".synced": '{"version": "9.9.8"}', "agents/roles/architect.md": "# Architect\n\nMy private edit.\n",
+                     "agents/roles/mine.md": "# Mine\n\nPrivate too.\n"})
+        with mock.patch.dict(os.environ, {"CORTEX_HOME": str(home)}):
+            source = source_for(copy)
+            self.assertEqual(push_source(self.client(), source, ref="", echo=lines.append), "skipped")
+            self.assertIn("cortex sync", lines[-1])
+            write(home / "versions" / "9.9.8", {"agents/roles/architect.md": "# Architect\n\nDraws the boxes.\n"})
+            self.assertEqual(push_source(self.client(), source, ref="", echo=lines.append), "pushed", lines)
+            for outside in ("../../ws/cortex", "9.9.8/../../../ws/cortex", "."):
+                self.assertEqual(push_source(self.client(), replace(source, spec_version=outside), ref="",
+                                             echo=lines.append), "skipped", outside)
+        rows = request(f"{self.url}/v1/sections?source=cortex-spec%409.9.8", token=INDEX)[1]["sections"]
+        self.assertEqual([row["path"] for row in rows], ["agents/roles/architect.md"])
+        _, data = request(self.url + "/v1/search", method="POST", token=READ,
+                          body={"query": "architect", "sources": [{"id": source.id, "ref": source.ref}], "limit": 9})
+        self.assertEqual([hit["text"] for hit in data["hits"]], ["Draws the boxes."], data)
 
     def test_a_local_source_is_never_pushed(self):
         from cortex_memory.push import push_source

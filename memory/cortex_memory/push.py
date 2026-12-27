@@ -5,6 +5,9 @@ working tree. A source is pushed only when its checkout's ``HEAD`` is its ref's 
 remote, asked just before, and is the commit the server holds or descends from it. The client
 reads the server's list — keys and hashes —, sends the full list with the text of what the server
 lacks, and the commit it checked against; the server applies it as a task, or answers ``409``.
+
+A spec is pushed from Cortex's store, once: a project's own copy of it can be edited, and an edit is
+no commit.
 """
 
 from __future__ import annotations
@@ -16,7 +19,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .client import Client, ClientError
 from .sections import split_sections
-from .sources import ProjectSource, Source, commit_tree, extra_sources, project_sources, select, working_tree
+from .sources import (ProjectSource, Source, commit_tree, cortex_home, extra_sources, git, project_sources, select,
+                      source_for, spec_version_of, working_tree)
 
 RETRIES = 3
 PROJECT_FILES = ("cortex.toml", "cortex.local.toml")
@@ -63,7 +67,7 @@ def narrow(items: Sequence[ProjectSource], layers: Sequence[str] = (), services:
 # -- git ---------------------------------------------------------------------------------------
 
 def _git(root: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8")
+    return git(root, *args, encoding="utf-8", errors="replace")
 
 
 def default_branch(root: str) -> Optional[str]:
@@ -120,6 +124,16 @@ def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str
     if source.kind == "local":
         echo(f"{source.id}: skipped — a local source is never pushed")
         return "skipped"
+    if source.refused:
+        echo(f"{source.id}: skipped — git cannot read this repository: `git -C {source.root} status` says why")
+        return "skipped"
+    if source.kind == "spec" and source.ref:                     # the project's copy: the release it is one of
+        stored = cortex_home() / "versions" / source.spec_version
+        if spec_version_of(stored) != source.spec_version or not stored.is_dir():
+            echo(f"{source.id}: skipped — the project's copy is never pushed, and Cortex's store does not hold that "
+                 "version: `cortex sync` fetches it")
+            return "skipped"
+        source = source_for(stored)
     attempts = 0
     while True:
         state = client.request("GET", f"/v1/sections?source={_quote(source.id)}", index=True)

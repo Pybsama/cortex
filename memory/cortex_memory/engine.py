@@ -27,7 +27,7 @@ from . import __version__
 from .embedders import EmbedderError
 from .indexer import Indexer, Listed, MissingText, Report, collection_name
 from .settings import DEFAULT_MODEL, DEFAULT_WINDOW, SPARSE_CHOICES, TESTING_EMBEDDER, Settings
-from .sources import Source, SourceError, working_tree
+from .sources import Source, SourceError, project_sources, spec_version_of, working_tree
 
 API_VERSION = 1
 REFRESH_EVERY = 30.0                  # seconds between two re-reads of a local checkout (§3.8)
@@ -353,7 +353,7 @@ class Engine:
                 return
             recorded = self._recorded(source)
             if recorded:
-                docs = recorded["docs"]
+                docs = recorded.get("docs")
             report = self._index(source, docs)
             self.refreshed[key] = time.time()
             self._remember(None if recorded else source.root, source, role, alias, docs, report)
@@ -549,6 +549,19 @@ class Engine:
         finally:
             self.writing.release()
 
+    @staticmethod
+    def _read_now(data: Mapping[str, Any]) -> set:
+        """The sources that the projects recorded here read today: one moved to another spec since its last
+        ``index``, and a search read the new one. That one is recorded under its own folder, no project's."""
+        read = set()
+        for project, entry in data.items():
+            if spec_version_of(Path(project)) is None:
+                try:
+                    read |= {item.source.id for item in project_sources(Path(project))}
+                except (SourceError, OSError):                                 # not known: what it read then
+                    read |= {row["id"] for row in entry["sources"]}
+        return read
+
     def drop_stale(self) -> dict:
         """Locally: the points of checkouts whose folder is gone, the spec sources no checkout
         indexed here still reads, and the collections of other models. On a qdrant server, which
@@ -560,18 +573,22 @@ class Engine:
         shared = bool(self.settings.qdrant_url)
         with self._alone():
             data = self.state()
+            read = self._read_now(data)
             live: Dict[Tuple[str, str], bool] = {}
             for project, entry in list(data.items()):
-                gone = not Path(project).is_dir()
+                gone, kept = not Path(project).is_dir(), []
                 for raw in entry["sources"]:
                     source, _, _ = wire_source(raw)
-                    alive = not gone and (source.kind == "spec" or Path(source.root).is_dir())
+                    alive = not gone and (Path(source.root).is_dir() if source.ref else source.id in read)
                     live[(source.id, source.ref)] = live.get((source.id, source.ref), False) or alive
+                    kept += [raw] if alive else []
+                entry["sources"] = kept
                 if gone:
                     dropped["checkouts"].append(project)
+                if not kept:
                     del data[project]
             for (sid, ref), alive in sorted(live.items()):
-                if not alive and (ref or not shared):                  # a spec's ref is empty
+                if not alive and (ref or not shared):
                     self.store.delete(indexer.collection, where=Filter((Match("source", sid), Match("ref", ref))))
                     dropped["sources"].append(f"{sid} ({ref or 'spec'})")
             # points of a source no recorded checkout names — a spec version no project reads any more

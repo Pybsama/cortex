@@ -164,6 +164,17 @@ class CommandTest(ServerCase):
         (method, path, headers), = server.asked
         self.assertEqual((method, path, headers["Authorization"]), ("POST", "/v1/drop", "Bearer i"))
 
+    def test_a_repository_git_refuses_is_said_and_never_pushed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = support.repository(Path(folder) / "p", {"docs/a.md": "# A"}, origin="https://example.test/team/p.git")
+            (root / ".git" / "config").write_text("[core", encoding="utf-8")
+            server = self.server()
+            with mock.patch.object(push.Path, "cwd", return_value=root):
+                code, out, _ = self.run_cli("index", CORTEX_MEMORY_URL=server.url, CORTEX_MEMORY_INDEX_TOKEN="i",
+                                            CORTEX_MEMORY_REF="main")
+        self.assertEqual((code, server.asked), (0, []))
+        self.assertIn("git cannot read this repository", out)
+
     def test_a_project_that_cannot_be_read_is_one_line(self):
         with mock.patch.object(push, "resolve", side_effect=SourceError("git cannot list the files of /x")):
             code, _, err = self.run_cli("index", CORTEX_MEMORY_URL="http://127.0.0.1:9", CORTEX_MEMORY_TOKEN="r")

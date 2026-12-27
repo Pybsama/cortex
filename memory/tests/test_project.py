@@ -2,6 +2,7 @@
 folder and service are repositories of their own, two workspaces reading one repository, and a
 documentation repository added by ``CORTEX_MEMORY_SOURCES``."""
 
+import os
 import shutil
 import tempfile
 import threading
@@ -219,6 +220,35 @@ class WorkspaceTest(unittest.TestCase):
         shutil.rmtree(root)
         self.engine.drop_stale()
         self.assertEqual(self.points(), set())
+
+    def test_drop_stale_removes_a_spec_that_a_search_read_first(self):
+        store, root = self.base / "cortex-home", self.base / "synced"
+        write(root, {"docs/a.md": "# Docs\n\nThe docs.\n"})
+        mine = root.resolve().as_posix()
+        with mock.patch.dict(os.environ, {"CORTEX_HOME": str(store)}):
+            for version, use, dropped in (("9.9.1", self.index, []), ("9.9.2", self.searched, ["cortex-spec@9.9.1 (spec)"]),
+                                          ("9.9.3", self.index, ["cortex-spec@9.9.2 (spec)"])):
+                spec = store / "versions" / version
+                write(spec, {"agents/roles/architect.md": f"# Architect\n\nThe docs of {version}.\n"})
+                write(root, {"cortex.local.toml": f"spec = '{spec.as_posix()}'\n"})
+                use(root)
+                self.assertEqual(self.engine.drop_stale()["sources"], dropped)
+                self.assertEqual(self.points(), {mine, f"cortex-spec@{version}"}, "the one it reads, and no other")
+            with mock.patch.object(engine_module, "project_sources", side_effect=engine_module.SourceError("a file")):
+                self.assertEqual(self.engine.drop_stale()["sources"], [], "not known now: what it read last stays")
+        self.assertEqual(list(self.engine.state()), [mine])
+
+    def test_drop_stale_removes_a_copy_of_the_spec_that_is_gone(self):
+        root = self.base / "copied"
+        write(root, {"docs/a.md": "# Docs\n\nThe docs.\n", "cortex/.synced": '{"version": "9.9.8"}',
+                     "cortex/agents/roles/architect.md": "# Architect\n\nDraws the boxes.\n"})
+        self.index(root)
+        self.assertEqual(self.engine.drop_stale()["sources"], [])
+        shutil.rmtree(root / "cortex")
+        copy = (root / "cortex").resolve().as_posix()
+        self.assertEqual(self.engine.drop_stale()["sources"], [f"cortex-spec@9.9.8 (local:{copy})"])
+        self.assertEqual(self.engine.drop_stale()["sources"], [])
+        self.assertEqual(self.points(), {root.resolve().as_posix()})
 
     def stale(self):
         """What a machine leaves: a project gone, a spec none reads, points it never recorded, and
