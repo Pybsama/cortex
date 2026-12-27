@@ -126,6 +126,35 @@ class WorkspaceTest(unittest.TestCase):
             lists.append((source.id, sections))
         self.assertEqual(lists[0], lists[1])
 
+    def test_two_checkouts_of_one_repository_never_answer_for_each_other(self):
+        items = {}
+        for name in ("one", "two"):
+            root = self.workspace(name)
+            write(root, {"agents/roles/who.md": f"# Who\n\nThe team of {name}.\n",
+                         "api/docs/who.md": f"# Who\n\nThe service of {name}.\n"})
+            items[name], _ = self.index(root)
+        found = self.engine.search("who", [self.wire(items["one"], "example.test/team/api"),
+                                           self.wire(items["two"], "example.test/team/agents")], limit=50)
+        texts = {hit["text"] for hit in found if hit["path"].endswith("who.md")}
+        self.assertEqual({t.rsplit("\n", 1)[-1] for t in texts}, {"The service of one.", "The team of two."})
+
+    def test_a_search_finds_each_source_at_its_own_ref(self):
+        from cortex_memory.sources import Source, working_tree
+        self.engine_for()
+        repository(self.base / "docs", {"docs/a.md": "# A\n\nThe docs.\n"})
+        for name, ref in (("one", "main"), ("two", "next"), ("one", "next")):
+            source = Source(name, "git", str(self.base / "docs"), ref)
+            self.engine.require().index(source, working_tree(source))
+        found = self.engine.search("the docs", [{"id": "one", "ref": "main"}, {"id": "two", "ref": "next"}], limit=50)
+        self.assertEqual(sorted(hit["source"] for hit in found), ["one", "two"])
+
+    def test_a_layer_or_a_service_names_its_sources(self):
+        from cortex_memory.push import narrow, resolve
+        items = resolve(self.workspace("ws"))[1]
+        for layers, services, expected in (((), (), 3), (("team",), (), 1), ((), ("api",), 1), (("team",), ("api",), 2),
+                                           ((), ("web",), 0), (("developer",), (), 1)):
+            self.assertEqual(len(narrow(items, layers, services)), expected, (layers, services))
+
     def test_a_documentation_repository_added_by_name(self):
         root = self.workspace("ws")
         guide = repository(self.base / "guide", GUIDE, origin="https://example.test/team/guide.git")

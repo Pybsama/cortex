@@ -2,6 +2,7 @@
 text only, a push as a task under a lock, compare-and-swap, a push killed halfway, and the
 recovery after a force-push."""
 
+import os
 import subprocess
 import tempfile
 import time
@@ -119,6 +120,11 @@ class TokensTest(ServerTest):
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 2)
         self.assertIn("both tokens", done.stderr)
+        env["CORTEX_MEMORY_INDEX_TOKEN"] = READ
+        done = subprocess.run(command("serve", "--port", str(free_port())), env=env, capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("must differ", done.stderr)
         env = environ(self.base / "other")
         done = subprocess.run(command("serve", "--host", "0.0.0.0", "--port", str(free_port())), env=env,
                               capture_output=True, text=True, timeout=60)
@@ -235,6 +241,64 @@ class PushTest(ServerTest):
                               "hash": "b" * 64}]}
         status, data = request(self.url + "/v1/push", method="POST", body=body, token=INDEX)
         self.assertEqual(status, 409, data)
+
+    def test_what_a_server_refuses_of_a_push(self):
+        self.push()
+        section = {"path": "docs/x.md", "heading": ["X"], "occurrence": 0, "cls": "docs", "hash": "b" * 64, "text": "x"}
+        git_, spec = {"id": "x", "kind": "git", "ref": "main"}, {"id": "cortex-spec@1", "kind": "spec", "ref": ""}
+        cases = [
+            ({"source": {**git_, "kind": "local"}}, 400, "never pushed"),
+            ({"source": {**git_, "kind": "other"}}, 400, "git, spec or local"),
+            ({"source": {**git_, "ref": ""}}, 400, "names the ref"),
+            ({"source": git_, "commit": ""}, 400, "names its commit"),
+            ({"source": {**spec, "ref": "main"}}, 400, "ref is empty"),
+            ({"source": git_, "sections": [{**section, "cls": "memory"}]}, 400, "cascade or docs"),
+            ({"source": git_, "sections": [{"path": "x"}]}, 400, "each section is"),
+            ({"source": git_, "skipped": ["x"]}, 400, "each with why"),
+            ({"source": {**git_, "id": SOURCE, "ref": "next"}, "expected": self.held()["commit"]}, 409, "holds its ref 'main'"),
+            ({"source": spec, "sections": [section]}, 202, None),
+            ({"source": spec, "sections": [section]}, 409, "holds it already"),
+        ]
+        for body, expected, words in cases:
+            with self.subTest(source=body["source"], expected=expected):
+                status, data = request(self.url + "/v1/push", method="POST", token=INDEX,
+                                       body={"commit": "a" * 40, "expected": None, "sections": [], **body})
+                self.assertEqual(status, expected, data)
+                if words:
+                    self.assertIn(words, data["error"])
+                else:
+                    wait_until(lambda: request(f"{self.url}/v1/tasks/{data['id']}", token=INDEX)[1]["state"] == "done")
+
+    def test_a_checkout_without_the_server_s_commit_is_skipped(self):
+        self.push()
+        self.commit({"docs/new.md": "# New\n\nOn the remote.\n"})
+        self.work = self.base / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", (self.base / "remote.git").as_uri(), str(self.work)], check=True)
+        outcome, out = self.push()
+        self.assertEqual(outcome, "skipped")
+        self.assertIn("fetch-depth: 0", out)
+
+    @unittest.skipIf(os.name == "nt", "a shell script stands for ssh")
+    def test_the_command_pushes_then_searches_the_server(self):
+        ssh = self.base / "ssh"                                    # the remote, by a name no path gives
+        ssh.write_text(f'#!/bin/sh\nfor last; do :; done\nexec ${{last%% *}} "{self.base}/remote.git"\n')
+        ssh.chmod(0o755)
+        git(self.work, "remote", "set-url", "origin", f"ssh://git@{SOURCE}.git")
+
+        def run(*args, **tokens):
+            env = environ(self.base / "client", CORTEX_MEMORY_URL=self.url, GIT_SSH_COMMAND=str(ssh), **tokens)
+            del env["CORTEX_MEMORY_EMBEDDER"]                      # the model is the server's
+            return subprocess.run(command(*args), cwd=self.work, env=env, capture_output=True, text=True, timeout=120)
+        done = run("index", CORTEX_MEMORY_TOKEN=READ)
+        self.assertEqual(done.returncode, 1, "the read token pushes nothing")
+        self.assertIn("needs the index token", done.stdout)
+        done = run("index", CORTEX_MEMORY_INDEX_TOKEN=INDEX)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f"{SOURCE}: pushing", done.stdout)
+        done = run("search", "the server holds committed text", CORTEX_MEMORY_TOKEN=READ)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("docs/guide.md", done.stdout)
+        self.assertFalse((self.base / "client").exists(), "nothing local starts")
 
     def test_a_checkout_behind_its_remote_is_skipped(self):
         self.commit({"docs/new.md": "# New\n\nOn the remote.\n"})

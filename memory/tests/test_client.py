@@ -1,19 +1,23 @@
 """The client's requests (ADR-016 §3.8), against a server of the test's own: where a token goes."""
 
+import io
 import json
 import os
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
 import support  # noqa: F401 — the import path
 
+from cortex_memory import cli, push
 from cortex_memory import client as client_module
 from cortex_memory.client import Client, ClientError
 from cortex_memory.settings import load
+from cortex_memory.sources import SourceError
 
 
 class Recorder(HTTPServer):
@@ -126,6 +130,44 @@ class RequestTest(ServerCase):
         quoting = self.server(status=404, body=b'{"error": "no route for Bearer secret"}')
         with self.assertRaisesRegex(ClientError, "^no route for Bearer …$"):
             Client(quoting.url, "secret").request("GET", "/v1/status")
+
+
+class CommandTest(ServerCase):
+    """What the command refuses before it asks the server anything, and what it asks."""
+
+    def run_cli(self, *args, **environ):
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as home, redirect_stdout(out), redirect_stderr(err), \
+                mock.patch.dict(os.environ, {"CORTEX_MEMORY_HOME": home, "CORTEX_HOME": home, **environ}):
+            return cli.main(list(args)), out.getvalue(), err.getvalue()
+
+    def test_what_is_the_server_s_or_local_is_refused(self):
+        server = self.server()
+        url, tokens = {"CORTEX_MEMORY_URL": server.url}, {"CORTEX_MEMORY_TOKEN": "r", "CORTEX_MEMORY_INDEX_TOKEN": "i"}
+        for args, environ, code, words in (
+                (["status"], url, 1, "CORTEX_MEMORY_TOKEN"),
+                (["--sparse", "off", "status"], {**url, **tokens}, 2, "CORTEX_MEMORY_SPARSE"),
+                (["index", "--docs", "notes"], {**url, **tokens}, 2, "refused on a push"),
+                (["index"], {**url, **tokens, "CORTEX_MEMORY_DOCS": "notes"}, 2, "refused on a push"),
+                (["index", "--rebuild"], {**url, **tokens}, 2, "--rebuild is local")):
+            with self.subTest(args=args, environ=sorted(environ)):
+                got, _, err = self.run_cli(*args, **environ)
+                self.assertEqual(got, code, err)
+                self.assertIn(words, err)
+        self.assertEqual(server.asked, [])
+
+    def test_a_source_dropped_is_asked_with_the_index_token(self):
+        server = self.server(body=b'{"source": "x", "points": 3}')
+        code, out, _ = self.run_cli("index", "--drop-source", "x", CORTEX_MEMORY_URL=server.url,
+                                    CORTEX_MEMORY_TOKEN="r", CORTEX_MEMORY_INDEX_TOKEN="i")
+        self.assertEqual((code, out), (0, "x: 3 points removed\n"))
+        (method, path, headers), = server.asked
+        self.assertEqual((method, path, headers["Authorization"]), ("POST", "/v1/drop", "Bearer i"))
+
+    def test_a_project_that_cannot_be_read_is_one_line(self):
+        with mock.patch.object(push, "resolve", side_effect=SourceError("git cannot list the files of /x")):
+            code, _, err = self.run_cli("index", CORTEX_MEMORY_URL="http://127.0.0.1:9", CORTEX_MEMORY_TOKEN="r")
+        self.assertEqual((code, err), (1, "cortex-memory: git cannot list the files of /x\n"))
 
 
 if __name__ == "__main__":
