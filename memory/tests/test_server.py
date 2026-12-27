@@ -6,7 +6,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 from support import (command, environ, free_port, git, request, requires_service, stop, wait_until,  # noqa: F401
                      with_remote, write)
@@ -186,6 +188,26 @@ class PushTest(ServerTest):
         self.assertEqual(status, 409, data)
         self.assertIn("read its list again", data["error"])
 
+    def test_a_push_the_server_moved_under_is_tried_again_three_times(self):
+        from cortex_memory.client import Client, ClientError
+        asked = []
+
+        def moving(client, method, path, body=None, **kwargs):
+            asked.append(path)
+            if path == "/v1/push" and len([p for p in asked if p == path]) <= conflicts:
+                raise ClientError(409, "the server is at another commit")
+            return request_(client, method, path, body, **kwargs)
+        request_ = Client.request
+        for conflicts, outcome in ((3, None), (2, "pushed")):
+            del asked[:]
+            with self.subTest(conflicts=conflicts), mock.patch.object(Client, "request", moving):
+                if outcome:
+                    self.assertEqual(self.push()[0], outcome)
+                else:
+                    with self.assertRaises(ClientError):
+                        self.push()
+                self.assertEqual(asked.count("/v1/push"), 3)
+
     def test_a_section_sent_without_its_text_the_server_lacks_is_refused(self):
         body = {"source": {"id": SOURCE, "kind": "git", "ref": "main"}, "commit": "a" * 40, "expected": None,
                 "sections": [{"path": "docs/x.md", "heading": ["X"], "occurrence": 0, "cls": "docs",
@@ -263,6 +285,25 @@ class LongPushTest(ServerTest):
             request(f"{self.url}/v1/tasks/{task['id']}", token=INDEX)[1]), timeout=300, step=0.5)
         self.assertEqual(done["state"], "done", done)
         self.assertEqual(self.held()["commit"], git(self.work, "rev-parse", "HEAD"))
+
+    def test_the_remote_s_commit_is_not_read_from_what_another_fetch_writes(self):
+        from cortex_memory.push import remote_commit
+        head = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "push", "-q", "origin", "HEAD~1:refs/heads/a/refs/heads/main")
+        written = self.work / ".git" / "FETCH_HEAD"
+        written.write_text(f"{git(self.work, 'rev-parse', 'HEAD~1')}\t\tbranch 'other' of an IDE's fetch\n")
+        before = written.read_text()
+        self.assertEqual(remote_commit(str(self.work), "main"), head)
+        self.assertEqual(written.read_text(), before)
+        self.assertIsNone(remote_commit(str(self.work), "absent"))
+
+    def test_two_pushers_of_one_commit_both_end_with_it_pushed(self):
+        with ThreadPoolExecutor(2) as pool:
+            (one, first), (two, second) = pool.map(lambda _: self.push(), range(2))
+        self.assertEqual({one, two}, {"pushed", "up to date"}, first + second)
+        self.assertIn("another push of it is running", first + second)
+        self.assertEqual(self.held()["commit"], git(self.work, "rev-parse", "HEAD"))
+        self.assertEqual(self.points(), self.expected_points())
 
     def test_a_push_killed_halfway_leaves_the_previous_commit_and_no_duplicate(self):
         status, task = request(self.url + "/v1/push", method="POST", body=self.body(), token=INDEX)

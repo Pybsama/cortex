@@ -2,7 +2,7 @@
 
 A push sends committed text only: each file is read from the commit pushed, never from the
 working tree. A source is pushed only when its checkout's ``HEAD`` is its ref's commit on the
-remote, fetched just before, and is the commit the server holds or descends from it. The client
+remote, asked just before, and is the commit the server holds or descends from it. The client
 reads the server's list — keys and hashes —, sends the full list with the text of what the server
 lacks, and the commit it checked against; the server applies it as a task, or answers ``409``.
 """
@@ -78,12 +78,11 @@ def default_branch(root: str) -> Optional[str]:
 
 
 def remote_commit(root: str, branch: str) -> Optional[str]:
-    """The ref's commit on the remote, fetched just before."""
-    done = _git(root, "fetch", "--quiet", "--no-tags", "origin", f"refs/heads/{branch}")
-    if done.returncode != 0:
-        return None
-    found = _git(root, "rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}")
-    return found.stdout.strip() or None
+    """The ref's commit on the remote, asked now and not fetched: an IDE's fetch or another push would
+    write the same ``FETCH_HEAD``, where another branch's commit could then be read."""
+    name = f"refs/heads/{branch}"                                 # git also lists the refs that end with it
+    lines = _git(root, "ls-remote", "origin", name).stdout.splitlines()
+    return next((line.split("\t")[0] for line in lines if line.endswith(f"\t{name}")), None)
 
 
 def head(root: str) -> Optional[str]:
@@ -121,7 +120,8 @@ def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str
     if source.kind == "local":
         echo(f"{source.id}: skipped — a local source is never pushed")
         return "skipped"
-    for attempt in range(RETRIES):
+    attempts = 0
+    while True:
         state = client.request("GET", f"/v1/sections?source={_quote(source.id)}", index=True)
         if source.kind == "spec":
             if state["held"]:
@@ -139,7 +139,7 @@ def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str
             remote = remote_commit(source.root, branch)
             current = head(source.root)
             if remote is None:
-                echo(f"{source.id}: skipped — {branch} could not be fetched from its remote")
+                echo(f"{source.id}: skipped — {branch} could not be read from its remote")
                 return "skipped"
             if current != remote:
                 echo(f"{source.id}: skipped — its checkout is not at {branch}'s commit on the remote "
@@ -170,10 +170,19 @@ def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str
         try:
             task = client.request("POST", "/v1/push", body, index=True, timeout=300.0)
         except ClientError as error:
-            if error.status == 409 and attempt + 1 < RETRIES:
-                echo(f"{source.id}: {error} — reading the server's list again")
+            if error.status != 409:
+                raise
+            running = [t for t in client.request("GET", "/v1/status?brief=1", index=True)["tasks"]
+                       if t["kind"] == "push" and t["source"] == source.id]
+            if running:                    # another pusher's: this one starts from what it leaves
+                echo(f"{source.id}: another push of it is running — waiting for it to end")
+                client.wait(running[0], index=True)
                 continue
-            raise
+            attempts += 1
+            if attempts == RETRIES:
+                raise
+            echo(f"{source.id}: {error} — reading the server's list again")
+            continue
         sent = sum(1 for s in sections if "text" in s)
         echo(f"{source.id}: pushing {commit[:12] or source.spec_version} — {len(sections)} sections, "
              f"{sent} sent with their text")
@@ -186,7 +195,6 @@ def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str
             echo(f"  {row['added']} added, {row['updated']} changed, {row['deleted']} removed, "
                  f"{row['unchanged']} unchanged — {row['chunks']} chunks embedded")
         return "pushed"
-    return "skipped"
 
 
 def _quote(value: str) -> str:
