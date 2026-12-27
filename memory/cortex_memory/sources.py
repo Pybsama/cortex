@@ -19,6 +19,7 @@ project's view (``project_sources``), resolved by the caller.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
@@ -37,6 +38,7 @@ CONTEXT_FILES = ("project-overview.md", "project-context.md")
 MARKDOWN = (".md", ".mdx")
 SPEC_COPY = ".synced"             # what `cortex sync` writes at the root of a copy of the spec
 OVERLAY_HEADER = "<!-- OVERLAY"
+log = logging.getLogger(__name__)
 # Folders a local source never walks into: dependency trees, as the service scan skips them.
 _SKIPPED_DIRS = {".git", "node_modules", "vendor", ".venv", "__pycache__"}
 
@@ -91,20 +93,44 @@ def normalise_remote(url: str) -> Optional[str]:
 
 # -- git ---------------------------------------------------------------------------------------
 
+#: The variables that point git at one repository, which a hook exports, and those that change how a
+#: pathspec matches: the `cortex` command's list (`cli/cortex_cli/config.py`, ``GIT_LOCAL``).
+_GIT_LOCAL = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+})
+
+
+def git(root: object, *args: str, **how) -> subprocess.CompletedProcess:
+    """git, asked of the folder ``root`` and not of the repository a hook's variables name; listing
+    files, it starts no monitor, which a repository's configuration names as a command."""
+    environ = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_LOCAL}
+    return subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", *args], capture_output=True,
+                          env=environ, **how)
+
+
 def _git(root: Path, *args: str) -> Optional[str]:
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                              encoding="utf-8", check=False)
+        done = git(root, *args, encoding="utf-8")
     except OSError:
         return None
     return done.stdout if done.returncode == 0 else None
 
 
 def repository_root(path: Path) -> Optional[Path]:
-    """The top of the git repository holding ``path``, or ``None``."""
-    start = path if path.is_dir() else path.parent
-    found = _git(start, "rev-parse", "--show-toplevel")
-    return Path(found.strip()) if found and found.strip() else None
+    """The top of the git repository holding ``path``, or ``None``: the nearest folder that holds a
+    ``.git``. Git is asked of that one alone: it takes any folder laid out as a bare repository for
+    one, and a project can commit such a folder, whose configuration names another or a command."""
+    start = (path if path.is_dir() else path.parent).resolve()
+    top = next((p for p in (start, *start.parents)
+                if os.path.isfile(p / ".git") or os.path.lexists(p / ".git" / "HEAD")), None)
+    try:
+        inside = git(top, "rev-parse", "--is-inside-work-tree").stdout.strip() if top else b"false"
+    except OSError:                                       # no git on this machine: every folder is a local one
+        return None
+    return None if inside == b"false" else top            # nothing said: git refuses it
 
 
 def origin(root: Path) -> Optional[str]:
@@ -299,7 +325,8 @@ def commit_tree(source: Source, commit: str) -> Tree:
         raise SourceError(f"{source.id}: commit {commit} is not in {root}")
 
     def read(rel: str) -> bytes:
-        done = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{rel}"], capture_output=True, check=True)
+        done = git(root, "show", f"{commit}:{rel}")
+        done.check_returncode()
         return done.stdout
 
     entries = (entry.split("\t", 1) for entry in listed.split("\0") if entry)
@@ -467,6 +494,23 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
     from cortex_core.workspace import services
 
     root = Path(project_root).resolve()
+    held = repository_root(root) is not None
+
+    def led_out(folder: Path, by: str) -> bool:
+        """Whether the project's repository leads ``folder`` out of the project: by a link it tracks, or
+        by its file ``by``. A clone would choose what is read on this machine. What git does not track is
+        the developer's own, and leads anywhere; Cortex's store holds nothing of theirs."""
+        real, at = folder.resolve(), Path(os.path.normpath(folder))
+        if not held or root == real or root in real.parents or spec_version_of(real, environ) is not None:
+            return False
+        for path in [p for p in (at, *at.parents) if root in p.parents and _is_link(p)] or [root / by]:
+            name = path.relative_to(root).as_posix()
+            listed = _git(root, "ls-files", "-z", "--", f":(icase,literal){name}")       # a disk may ignore case
+            if listed is None or name.lower() in listed.lower().split("\0"):
+                log.warning("%s is not read: %s, which the repository tracks, leads out of the project", folder, name)
+                return True
+        return False
+
     roles: Dict[Source, List[Tuple[str, str]]] = {}
     ignored: Dict[str, List[str]] = {}
 
@@ -493,14 +537,17 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
     root_source = source_for(root, environ)
     add_folder(root, "team", own="developer")
     spec = _spec_folder(root)
+    if spec is not None and led_out(spec, LOCAL_FILE):
+        spec = None
     if spec is not None:
         add(source_for(spec, environ), "spec")
     agents = loose_agents(str(root))
     team = root / (agents if isinstance(agents, str) and agents else "agents")
-    if team.is_dir():
+    team_read = os.path.isdir(team) and not led_out(team, PROJECT_FILE)
+    if team_read:
         add_folder(team, "team")
     for service in services(str(root), base_root=str(spec) if spec else None,
-                            team_folder=str(team) if team.is_dir() else None):
+                            team_folder=str(team) if team_read else None):
         add_folder(Path(service), "service", _alias(Path(service)))
     for folder in extra:
         add(source_for(Path(folder).resolve(), environ), "docs")

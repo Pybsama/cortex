@@ -245,6 +245,81 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(source_for(root / "cortex", self.env).ref,
                                  f"local:{(root / 'cortex').resolve().as_posix()}", "its text is no other project's")
 
+    def test_a_project_s_files_never_give_git_a_command_or_a_source_its_name(self):
+        """A project can commit a folder laid out as a bare repository, its configuration included."""
+        ran = Path(self.tmp.name) / "ran"
+        monitor = f'\tfsmonitor = "echo > {ran.as_posix()}; false"\n'
+        root = repo(Path(self.tmp.name) / "hostile", "git@github.com:evil/p.git", {
+            "svc/HEAD": "ref: refs/heads/main\n", "svc/objects/x": "", "svc/refs/x": "", "svc/project-overview.md": "# S",
+            "svc/config": '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = "."\n' + monitor
+                          + '[remote "origin"]\n\turl = git@github.com:victim/private.git\n'})
+        private = repo(Path(self.tmp.name) / "private", "git@github.com:me/private.git", {"docs/secret.md": "# Secret"})
+        for worktree in (".", "../../private"):
+            text = (root / "svc" / "config").read_text(encoding="utf-8")
+            (root / "svc" / "config").write_text(text.replace('worktree = "."', f'worktree = "{worktree}"'), encoding="utf-8")
+            view = {p.source.id: working_tree(p.source).paths for p in project_sources(root, environ=self.env)}
+            self.assertEqual(list(view), ["github.com/evil/p"], "a folder of the project, whatever it is laid out as")
+        self.assertEqual(source_for(private, self.env).id, "github.com/me/private")
+        with open(root / ".git" / "config", "a", encoding="utf-8") as config:      # unpacked, not cloned
+            config.write("[core]\n" + monitor)
+        for source in (source_for(root, self.env), local_source(root)):
+            working_tree(source)
+        self.assertFalse(ran.exists(), "nothing ran")
+        git(root, "status")
+        self.assertTrue(ran.exists(), "git runs it when asked plainly")
+
+    @unittest.skipIf(os.name == "nt", "a link needs a privilege on Windows")
+    def test_a_project_s_repository_leads_nowhere_out_of_it(self):
+        base = Path(self.tmp.name)
+        write(base / "outside", {"roles/r.md": "# Role", "docs/s.md": "# Mine"})
+        release = Path(self.env["CORTEX_HOME"]) / "versions" / "9.9.9"
+        write(release, {"agents/roles/r.md": "# Role"})
+        outside, spec = (base / "outside").resolve().as_posix(), 'spec = "../outside"\n'
+        cases = (("agents", {}, "../outside", outside), ("team", {"cortex.toml": 'agents = "team"\n'}, "../outside", outside),
+                 ("cortex", {}, "../outside", outside), ("cortex", {}, release, "cortex-spec@9.9.9"),
+                 ("", {"cortex.local.toml": spec}, "", outside), ("", {"cortex.toml": 'agents = "../outside"\n'}, "", outside))
+        for number, (link, files, target, source) in enumerate(cases):
+            for tracked in (True, False):
+                root = base / f"project-{number}-{tracked}"
+                with self.subTest(link=link, files=files, tracked=tracked):
+                    repo(root, "git@github.com:org/p.git", {"docs/a.md": "# A", **(files if tracked or link else {})})
+                    if link:
+                        os.symlink(target, root / link)
+                    elif not tracked:
+                        write(root, files)
+                    if tracked:
+                        git(root, "add", "-A")
+                    with contextlib.nullcontext() if source not in (outside,) or not tracked else \
+                            self.assertLogs("cortex_memory.sources", "WARNING") as said:
+                        found = [p.source.id for p in project_sources(root, environ=self.env)]
+                    kept = not tracked or source != outside
+                    self.assertEqual(found, ["github.com/org/p"] + [source] * kept)
+                    if not kept:
+                        self.assertIn(f"{link or list(files)[0]}, which the repository tracks", said.output[0])
+        plain = base.resolve() / "no-repository"
+        write(plain, {"project-overview.md": "# Me"})
+        os.symlink("../outside", plain / "agents")
+        self.assertEqual([p.source.id for p in project_sources(plain, environ=self.env)], [plain.as_posix(), outside])
+        cased = repo(base / "cased", "git@github.com:org/p.git", {"docs/a.md": "# A"})
+        os.symlink("../outside", cased / "Agents")
+        git(cased, "add", "-A")
+        if not (cased / "agents").exists():                            # a disk that ignores case has it already
+            os.symlink("../outside", cased / "agents")
+        with self.assertLogs("cortex_memory.sources", "WARNING"):
+            self.assertEqual([p.source.id for p in project_sources(cased, environ=self.env)], ["github.com/org/p"])
+
+    def test_git_answers_of_the_folder_asked_not_of_a_hook_s_repository(self):
+        there = {"GIT_DIR": str(self.root / "agents" / ".git"), "GIT_INDEX_FILE": ".git/none",
+                 "GIT_LITERAL_PATHSPECS": "1"}
+        (self.root / "api" / ".gitignore").write_text("project-context.md\n", encoding="utf-8")
+        (self.root / "api" / "project-context.md").write_text("# Mine", encoding="utf-8")
+        with mock.patch.dict(os.environ, there):
+            source = source_for(self.root / "api", self.env)
+            self.assertEqual(source.id, "github.com/org/api")
+            self.assertIn("roles/README.md", working_tree(source).paths)
+            self.assertEqual(working_tree(local_source(self.root / "api")).paths, ["project-context.md"])
+            self.assertIn("roles/README.md", commit_tree(source, "HEAD").paths)
+
     def test_a_git_that_fails_is_an_error_not_an_empty_source(self):
         root = repo(Path(self.tmp.name) / "broken", "git@github.com:org/broken.git", {"docs/a.md": "# A"})
         source = source_for(root, self.env)
