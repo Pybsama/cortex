@@ -42,7 +42,9 @@ Each source is one repository, identified by its normalised `origin` remote, for
 - the synced spec, `cortex-spec@<version>`;
 - the team's folder;
 - each service;
-- the developer's own files, which are in no repository and stay on this machine.
+- the developer's own files: those in no repository, and the layer files a repository ignores,
+  such as `project-context.md` beside an ignored `agents/`. They stay on this machine. A service in
+  no repository is read with them.
 
 A service whose folder holds several repositories gives several sources under one role.
 
@@ -125,8 +127,9 @@ docker run -v cortex-memory:/data --env-file memory.env -p 127.0.0.1:6390:6390 g
 - `CORTEX_MEMORY_TOKEN`, the read token, for developers' IDEs;
 - `CORTEX_MEMORY_INDEX_TOKEN`, the index token, for whoever pushes.
 
-Without both, the image refuses to listen beyond the loopback. TLS is a reverse proxy's job. Every
-holder of the read token reads every source on the server.
+Without both, the image refuses to listen beyond the loopback. TLS is a reverse proxy's job. Raise
+the proxy's limit on a request's body (nginx's is 1 MB): a source's first push sends its whole text
+in one request. Every holder of the read token reads every source on the server.
 
 **What a server holds:** committed text only, one ref per source, at one commit.
 

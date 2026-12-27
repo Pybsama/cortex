@@ -24,8 +24,9 @@ nothing: run the workflow again on the same tag, and it skips what is already th
 These steps are taken in the services' settings, never in the repository. Each is a maintainer's
 step:
 
-1. **Reserve `xodlabs-cortex-memory` on PyPI.** Publish a placeholder, the way `pypi.yml` did for
-   the core in #86: run that workflow with the component's name, or copy it for that name.
+1. **Reserve `xodlabs-cortex-memory` on PyPI.** Add a pending trusted publisher of that name for
+   `pypi.yml`, then run that workflow from `main` with `memory`: it publishes a placeholder, as it
+   did for the core in #86.
 2. **Reserve both names on TestPyPI too**: `xodlabs-cortex-core` and `xodlabs-cortex-memory`.
 3. **Add a trusted publisher for each distribution, on PyPI and on TestPyPI.** It names:
    - the repository: `xod-labs/cortex`;

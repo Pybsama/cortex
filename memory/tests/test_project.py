@@ -4,6 +4,7 @@ documentation repository added by ``CORTEX_MEMORY_SOURCES``."""
 
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -257,6 +258,35 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(len(self.engine.drop_stale()["sources"]), 1)
         self.assertNotIn("example.test/team/guide", self.points())
         self.assertTrue(self.engine.search("install the product", [self.wire(items, "example.test/team/guide")]))
+
+    def test_a_drop_while_an_index_holds_the_store_is_refused_after_a_short_wait(self):
+        self.stale()
+        points, held, done = self.points(), threading.Event(), threading.Event()
+
+        def index():
+            with self.engine.writing:
+                held.set()
+                done.wait(30)
+        thread = threading.Thread(target=index)
+        thread.start()
+        self.assertTrue(held.wait(30))
+        try:
+            with mock.patch.object(engine_module, "DROP_WAIT", 0.05):
+                for drop in (self.engine.drop_stale, lambda: self.engine.drop_source("example.test/other")):
+                    with self.assertRaisesRegex(engine_module.Conflict, "nothing was dropped"):
+                        drop()
+        finally:
+            done.set()
+            thread.join()
+        self.assertEqual(self.points(), points)
+        self.engine.drop_source("example.test/other")
+        self.assertEqual(self.points(), points - {"example.test/other"})
+        self.engine.drop_stale()
+        self.assertEqual(self.points(), set())
+        given_back = threading.Thread(target=lambda: self.engine.writing.acquire(timeout=5) and done.clear())
+        given_back.start()
+        given_back.join()
+        self.assertFalse(done.is_set(), "a drop kept the store")
 
     def test_drop_stale_leaves_what_may_be_another_machine_s(self):
         other = self.stale()

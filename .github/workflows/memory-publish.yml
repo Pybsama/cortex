@@ -34,7 +34,7 @@ permissions: {}
 
 jobs:
   # The guard's run on this tag (ADR-009 §3.5), waited for. A guard run cancelled — one started by
-  # hand took its place — is no success either: run this workflow again once a guard run passed.
+  # hand took its place — is no success either: re-run its jobs, then this run's.
   guard:
     name: guard
     runs-on: ubuntu-latest
@@ -53,7 +53,7 @@ jobs:
             status=${run%%$'\t'*}; conclusion=${run#*$'\t'}
             if [ "$status" = "completed" ]; then
               if [ "$conclusion" = "success" ]; then echo "The guard passed on $TAG."; exit 0; fi
-              echo "::error::The release guard's run on $TAG ended $conclusion: nothing is published. Run this workflow again once a guard run on the tag passed."
+              echo "::error::The release guard's run on $TAG ended $conclusion: nothing is published. Re-run that run's jobs, then this one's: a guard started by hand is another run, not read here."
               exit 1
             fi
             sleep 30

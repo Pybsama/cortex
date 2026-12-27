@@ -365,6 +365,11 @@ class LongPushTest(ServerTest):
         status, data = request(self.url + "/v1/push", method="POST", body=self.body(), token=INDEX)
         self.assertEqual(status, 409, data)
         self.assertIn("running", data["error"])
+        asked = time.time()
+        status, data = request(self.url + "/v1/drop", method="POST", body={"source": SOURCE}, token=INDEX)
+        self.assertEqual(status, 409, data)
+        self.assertIn(f"{SOURCE}: a push of it is running", data["error"])
+        self.assertLess(time.time() - asked, 5)
         self.assertIsNone(self.held()["commit"])                     # recorded once the task ends
         done = wait_until(lambda: (lambda t: t if t["state"] != "running" else None)(
             request(f"{self.url}/v1/tasks/{task['id']}", token=INDEX)[1]), timeout=300, step=0.5)

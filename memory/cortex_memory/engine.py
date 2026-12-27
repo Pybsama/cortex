@@ -15,10 +15,11 @@ import threading
 import time
 import traceback
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from cortex_core.vectors import Filter, Match, VectorStoreError
 
@@ -30,6 +31,7 @@ from .sources import Source, SourceError, working_tree
 
 API_VERSION = 1
 REFRESH_EVERY = 30.0                  # seconds between two re-reads of a local checkout (§3.8)
+DROP_WAIT = 10.0                      # seconds a drop waits for the index or push that holds the store
 MAX_LIMIT = 50
 CLASSES = ("cascade", "docs")
 KINDS = ("git", "spec", "local")
@@ -529,6 +531,24 @@ class Engine:
                 raise SourceError("; ".join(unread))
         return self._start(task, work)
 
+    @contextmanager
+    def _alone(self, source_id: str = "") -> Iterator[None]:
+        """The store to a drop alone, both locks held. An index or a push may hold it longer than the
+        caller waits for its answer: a conflict, at once when it is a push of the same source."""
+        def pushed() -> None:
+            if any(k[0] == source_id for k in self.busy):
+                raise Conflict(f"{source_id}: a push of it is running; try again once it ended")
+        with self.lock:
+            pushed()
+        if not self.writing.acquire(timeout=DROP_WAIT):
+            raise Conflict("an index or a push is running: nothing was dropped; try again once it ended")
+        try:
+            with self.lock:
+                pushed()
+                yield
+        finally:
+            self.writing.release()
+
     def drop_stale(self) -> dict:
         """Locally: the points of checkouts whose folder is gone, the spec sources no checkout
         indexed here still reads, and the collections of other models. On a qdrant server, which
@@ -538,7 +558,7 @@ class Engine:
         indexer = self.require()
         dropped = {"checkouts": [], "sources": [], "collections": []}
         shared = bool(self.settings.qdrant_url)
-        with self.writing, self.lock:
+        with self._alone():
             data = self.state()
             live: Dict[Tuple[str, str], bool] = {}
             for project, entry in list(data.items()):
@@ -649,9 +669,7 @@ class Engine:
         """Every point of a source, in every collection, and what is recorded of it."""
         if not source_id:
             raise Refused("`--drop-source` names a source")
-        with self.writing, self.lock:
-            if any(k[0] == source_id for k in self.busy):
-                raise Conflict(f"{source_id}: a push of it is running; try again once it ended")
+        with self._alone(source_id):
             dropped = 0
             for info in self.store.collections():
                 where = Filter((Match("source", source_id),))

@@ -326,6 +326,16 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(got[0], code, got[1])
                 self.assertEqual("::error::" in got[1], bool(code))
 
+    def test_a_name_is_reserved_for_each_distribution(self):
+        root = Path(__file__).resolve().parents[4]
+        text = (root / ".github" / "workflows" / "pypi.yml").read_text(encoding="utf-8")
+        folders, = re.findall(r"options: \[(.+)\]", text)
+        line, = [line.strip() for line in text.splitlines() if line.strip().startswith("name=")]
+        names = [subprocess.run(["bash", "-euc", f'{line}; echo "$name"'], cwd=root, text=True, check=True,
+                                capture_output=True, env={**os.environ, "DISTRIBUTION": folder}).stdout.strip()
+                 for folder in folders.split(", ")]
+        self.assertEqual(names, [dist.name for dist in d.DISTRIBUTIONS])
+
     def test_a_candidate_s_image_takes_its_tag_alone(self):
         for line, tags in (("0.1", ["0.1", "0.1.0-core0.1.0"]), ("", ["0.1.0-core0.1.0"])):       # the whole tag last
             code, said, _ = self.run_step("Tags", {"docker": 'echo "$*"'}, IMAGE="i", TAG="0.1.0-core0.1.0", LINE=line,
