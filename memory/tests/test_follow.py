@@ -144,6 +144,21 @@ class TableTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no longer passes the gate", out)
 
+    def test_a_run_records_its_models_and_keeps_the_others(self):
+        held = follow.record([result(DEFAULT_MODEL), result("other", 0.8)])
+        tried = dict(result("tried"), entry={"name": "tried"})
+        now = follow.record([result(DEFAULT_MODEL, 0.7), tried], held)["models"]
+        self.assertEqual(set(now), {DEFAULT_MODEL, "other"}, "a model the engine does not have is not recorded")
+        self.assertEqual((now[DEFAULT_MODEL]["recall10"]["dense"], now["other"]["recall10"]["dense"]), (0.7, 0.8))
+
+    def test_the_held_out_questions_are_not_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, recorded = Path(tmp) / "r.json", Path(tmp) / "reference.json"
+            path.write_text(json.dumps(result(DEFAULT_MODEL, questions="holdout.jsonl")), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["table", str(path), "--record", str(recorded)]), 0)
+            self.assertFalse(recorded.exists())
+
     def test_the_numbers_recorded_are_of_models_the_engine_has(self):
         path = ROOT / "memory" / "bench" / "reference.json"
         held = json.loads(path.read_text(encoding="utf-8"))

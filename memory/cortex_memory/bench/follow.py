@@ -157,11 +157,15 @@ def follow(root: Path, model: str, window: int, *, holdout: bool = False, cache:
 
 # -- every model, in one table -------------------------------------------------------------------
 
-def record(results: Sequence[dict]) -> dict:
-    """What a later run is compared with: `memory/bench/reference.json`, which a person commits."""
-    return {"models": {r["model"]: {"recall10": {k: round(s["buckets"]["all"], 4) for k, s in r["setups"].items()},
-                                    "ratio": {k: round(v, 3) for k, v in r["ratio"].items()}} for r in results},
-            "machine": results[0]["machine"]}
+def record(results: Sequence[dict], reference: Mapping[str, dict] = {}) -> dict:   # noqa: B006
+    """What a later run is compared with: `memory/bench/reference.json`, which a person commits. The
+    models this run did not measure keep their numbers; one the engine does not have gets none."""
+    models = dict(reference.get("models", {}))
+    models.update({r["model"]: {"recall10": {k: round(s["buckets"]["all"], 4) for k, s in r["setups"].items()},
+                                "ratio": {k: round(v, 3) for k, v in r["ratio"].items()},
+                                "versions": {k: v for k, v in r["machine"].items() if k not in ("cpu", "cores")}}
+                   for r in results if "entry" not in r})
+    return {"models": models}
 
 
 def table(results: Sequence[dict], reference: Mapping[str, dict]) -> str:
@@ -232,11 +236,10 @@ def _follow(root: Path, args) -> int:
 def _table(root: Path, args) -> int:
     results = [json.loads(f.read_text(encoding="utf-8")) for f in args.results]
     held = json.loads(args.reference.read_text(encoding="utf-8")) if args.reference and args.reference.is_file() else {}
-    if any(r["questions"] != "gold.jsonl" for r in results):
-        held = {}                                           # recorded on the gold set
-    print(table(results, held))
-    if args.record:
-        args.record.write_text(json.dumps(record(results), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    gold = all(r["questions"] == "gold.jsonl" for r in results)      # what is recorded, and nothing else
+    print(table(results, held if gold else {}))
+    if args.record and gold:
+        args.record.write_text(json.dumps(record(results, held), indent=1, sort_keys=True) + "\n", encoding="utf-8")
     failed = [r["model"] for r in results if r["model"] == DEFAULT and not r["setups"]["french"]["gate"]]
     if failed:
         print(f"\n**The default model, {DEFAULT}, no longer passes the gate.**")

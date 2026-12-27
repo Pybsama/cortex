@@ -151,3 +151,4 @@ jobs:
         with:
           name: memory-bench
           path: ${{ runner.temp }}/reference.json
+          if-no-files-found: ignore      # nothing to record from the held-out questions

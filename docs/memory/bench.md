@@ -547,3 +547,21 @@ the client as phase 3 left it, then with each model's prefixes added.
 - **The new client, checked** against a server that refuses any text over e5's 512 tokens, with the
   256 longest of the corpus's 2,358 chunks and e5's prefixes: 20 requests, none refused, 481 tokens at
   most, and 15 seconds for the longest.
+
+### 2026-12-27 — the first run in CI, which later ones are compared with
+
+The `memory-bench` workflow, on GitHub's runners of 4 cores, 42 minutes in all. The shortlist, and
+`multilingual-e5-small`, which the engine does not have, tried by its repository. Gold set.
+
+| Model | alone | + BM25 French | + BM25 English | indexing | a question |
+|---|---|---|---|---|---|
+| granite-97m | 0.780 | 0.910 | 0.905 | × 1.00 (356 s) | × 1.06 (8 ms) |
+| voyage-4-nano | 0.894 | 0.918 | 0.908 | × 5.37 (1,064 s) | × 6.85 (37 ms) |
+| bekko-a8m | 0.786 | 0.892 | 0.873 | × 0.30 (89 s) | × 0.23 (2 ms) |
+| e5-large | 0.807 | 0.866 | 0.830 | × 7.59 (2,276 s) | × 10.16 (74 ms) |
+| e5-small | 0.672 | 0.799 | 0.752 | × 0.92 (386 s) | × 0.89 (9 ms) |
+
+- **Recall does not depend on the machine**: alone, each local model gives the same three decimals as on the
+  second bench's own machine, through another processor.
+- **The ratio holds**: granite against itself is × 1.00 to index and × 1.06 to answer. The five jobs
+  ran on four different processors, so that their seconds do not compare.
