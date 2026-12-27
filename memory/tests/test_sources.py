@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "memory"))
@@ -102,7 +103,15 @@ class SelectTest(unittest.TestCase):
     def test_docs_roots_from_the_commit_and_a_local_override(self):
         files = {"cortex-memory.toml": 'docs = ["src/content/docs"]', "src/content/docs/a.mdx": "a", "docs/b.md": "b"}
         self.assertEqual(dict(select(tree(files)).files), {"src/content/docs/a.mdx": "docs"})
-        self.assertEqual(dict(select(tree(files), docs=["docs"]).files), {"docs/b.md": "docs"})
+        for written in ("docs", "docs/", "./docs", " docs"):
+            with self.subTest(written=written):
+                self.assertEqual(dict(select(tree(files), docs=[written]).files), {"docs/b.md": "docs"})
+        with mock.patch.object(os, "sep", "\\"):                          # Windows: as PowerShell completes it
+            for written in (".\\docs\\", "docs/"):
+                self.assertEqual(dict(select(tree(files), docs=[written]).files), {"docs/b.md": "docs"})
+        for outside in ("/docs", "../docs", ""):
+            with self.subTest(outside=outside), self.assertRaisesRegex(SourceError, "--docs"):
+                select(tree(files), docs=[outside])
 
     def test_a_file_is_in_one_class(self):
         found = select(tree({"cortex-memory.toml": 'docs = ["."]', "agents/roles/r.md": "r", "readme.md": "x"}))

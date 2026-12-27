@@ -406,7 +406,8 @@ def select(tree: Tree, docs: Optional[Sequence[str]] = None) -> Selection:
                                           "team's folder: commit `cascade = [\".\"]` in cortex-memory.toml, "
                                           "or the team's file, to read it"))
 
-    roots_docs = list(docs) if docs is not None else settings.get("docs", ["docs"])
+    roots_docs = settings.get("docs", ["docs"]) if docs is None else [
+        _checked_folder(d.replace(os.sep, "/"), "--docs, or CORTEX_MEMORY_DOCS", "docs") for d in docs]
     for path in markdown:
         if path in classes:
             continue
