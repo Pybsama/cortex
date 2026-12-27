@@ -313,7 +313,7 @@ class Engine:
             resolved.append((source, role, alias))
         return resolved
 
-    def _refresh(self, source: Source, docs: Optional[Sequence[str]]) -> None:
+    def _refresh(self, source: Source, role: str, alias: str, docs: Optional[Sequence[str]]) -> None:
         """Locally, re-read a checkout before a search, at most once every 30 seconds (§3.8). The docs
         roots its last ``index`` was given hold until the next; ``docs`` are those of a first read."""
         if self.server or not source.root or not Path(source.root).is_dir():
@@ -325,8 +325,11 @@ class Engine:
             if time.time() - self.refreshed.get(key, 0.0) < REFRESH_EVERY:
                 return
             recorded = self._recorded(source)
-            self.require().index(source, working_tree(source), docs=recorded["docs"] if recorded else docs)
+            if recorded:
+                docs = recorded["docs"]
+            self.require().index(source, working_tree(source), docs=docs)
             self.refreshed[key] = time.time()
+            self._remember(None if recorded else source.root, source, role, alias, docs)
 
     def _recorded(self, source: Source) -> Optional[dict]:
         """What ``checkouts.json`` holds of a checkout: the same in every project that names it."""
@@ -334,16 +337,18 @@ class Engine:
                 if (row["id"], row["ref"]) == (source.id, source.ref)]
         return rows[0] if rows else None
 
-    def _remember(self, project: str, source: Source, role: str, alias: str,
+    def _remember(self, project: Optional[str], source: Source, role: str, alias: str,
                   docs: Optional[Sequence[str]]) -> None:
-        """Record a checkout just read, in ``project`` and in each other that names it."""
+        """Record a checkout just read, in ``project`` and in each other that names it. One that a
+        search read first is in none: its own folder stands for its project."""
         facts = {"docs": None if docs is None else list(docs)}
         with self.lock:
             data = self.state()
-            entry = data.setdefault(project, {"sources": []})
             key = (source.id, source.ref)
-            if key not in [(row["id"], row["ref"]) for row in entry["sources"]]:
-                entry["sources"].append({"id": source.id, "ref": source.ref})
+            if project is not None:
+                entry = data.setdefault(project, {"sources": []})
+                if key not in [(row["id"], row["ref"]) for row in entry["sources"]]:
+                    entry["sources"].append({"id": source.id, "ref": source.ref})
             for name, other in data.items():
                 for row in other["sources"]:
                     if (row["id"], row["ref"]) == key:
@@ -368,8 +373,8 @@ class Engine:
         if not resolved:
             return []
         given = {(raw["id"], raw.get("ref", "")): raw.get("docs") for raw in sources}
-        for source, _, _ in resolved:
-            self._refresh(source, given.get((source.id, source.ref)))
+        for source, role, alias in resolved:
+            self._refresh(source, role, alias, given.get((source.id, source.ref)))
         roles = {(s.id, s.ref): (role, alias) for s, role, alias in resolved}
         hits = indexer.search(query, [s for s, _, _ in resolved], limit=limit, classes=tuple(classes))
         found = []
@@ -418,7 +423,9 @@ class Engine:
                                         f"brute force, and qdrant warns past {LOCAL_POINTS_MARK} — a server "
                                         "is the answer (CORTEX_MEMORY_URL)")
             if loaded and info.name != self.collection:
-                data["warnings"].append(f"{info.name} is another model's: `cortex-memory index --drop-stale` drops it")
+                data["warnings"].append(f"{info.name} is another model's: " + (
+                    "drop it on the qdrant server once no machine uses it" if self.settings.qdrant_url
+                    else "`cortex-memory index --drop-stale` drops it"))
         if not loaded:
             return data
         wanted = self._resolve(sources) if sources else self._all_sources()
@@ -480,11 +487,13 @@ class Engine:
 
     def drop_stale(self) -> dict:
         """Locally: the points of checkouts whose folder is gone, the spec sources no checkout
-        indexed here still reads, and the collections of other models."""
+        indexed here still reads, and the collections of other models. On a qdrant server, which
+        other machines may share, the first alone: the rest may be theirs."""
         if self.server:
             raise Refused("on a server, `--drop-source` removes a source; `--drop-stale` is local")
         indexer = self.require()
         dropped = {"checkouts": [], "sources": [], "collections": []}
+        shared = bool(self.settings.qdrant_url)
         with self.writing, self.lock:
             data = self.state()
             live: Dict[Tuple[str, str], bool] = {}
@@ -498,21 +507,22 @@ class Engine:
                     dropped["checkouts"].append(project)
                     del data[project]
             for (sid, ref), alive in sorted(live.items()):
-                if not alive:
+                if not alive and (ref or not shared):                  # a spec's ref is empty
                     self.store.delete(indexer.collection, where=Filter((Match("source", sid), Match("ref", ref))))
                     dropped["sources"].append(f"{sid} ({ref or 'spec'})")
             # points of a source no recorded checkout names — a spec version no project reads any more
-            for pid, payload in list(self.store.points(indexer.collection)):
+            for pid, payload in [] if shared else list(self.store.points(indexer.collection)):
                 key = (payload["source"], payload["ref"])
                 if key not in live:
                     self.store.delete(indexer.collection, where=Filter((Match("source", key[0]), Match("ref", key[1]))))
                     dropped["sources"].append(f"{key[0]} ({key[1] or 'spec'})")
                     live[key] = False
             for info in self.store.collections():
-                if info.name != indexer.collection:
+                if info.name != indexer.collection and not shared:
                     self.store.drop_collection(info.name)
                     dropped["collections"].append(info.name)
             write_json(self.state_file, data)
+            self.refreshed = {}                                # what was dropped is read again when searched
         return dropped
 
     # -- a server's pushes ---------------------------------------------------------------------

@@ -26,7 +26,7 @@ After that, only what changed is embedded again.
 |---|---|
 | `cortex-memory index` | indexes the sources of the project at the working directory, incrementally |
 | `cortex-memory index --rebuild` | drops those sources' points first, then indexes them again |
-| `cortex-memory index --drop-stale` | removes what no checkout on this machine still reads, and other models' collections |
+| `cortex-memory index --drop-stale` | removes what no checkout on this machine still reads, and other models' collections; on a qdrant server, only the points of this machine's checkouts that are gone |
 | `cortex-memory index --drop-source ID` | removes one source's points; on a server, needs the index token |
 | `cortex-memory search QUERY [--limit N] [--layer L] [--service ALIAS] [--class C] [--json]` | searches the project's sources; `--layer` is `spec`, `team`, `service`, `developer` or `docs` |
 | `cortex-memory status [--json]` | lists collections, the model, and points per source and class |

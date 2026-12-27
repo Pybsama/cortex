@@ -2,9 +2,11 @@
 folder and service are repositories of their own, two workspaces reading one repository, and a
 documentation repository added by ``CORTEX_MEMORY_SOURCES``."""
 
+import shutil
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from support import repository, requires_service, write
@@ -153,6 +155,67 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("example.test/team/guide", named())
         self.index(root)
         self.assertNotIn("example.test/team/guide", named())
+
+    def points(self):
+        return {p["source"] for _, p in self.engine.store.points(self.engine.collection)}
+
+    def test_drop_stale_keeps_a_project_searched_and_never_indexed(self):
+        self.engine_for()
+        root = self.base / "searched"
+        write(root, {"docs/a.md": "# Docs\n\nThe docs.\n"})
+        self.assertEqual(self.searched(root), ["docs/a.md"])
+        self.assertEqual(self.engine.drop_stale(), {"checkouts": [], "sources": [], "collections": []})
+        self.assertEqual(self.points(), {root.resolve().as_posix()})
+        shutil.rmtree(root)
+        self.engine.drop_stale()
+        self.assertEqual(self.points(), set())
+
+    def stale(self):
+        """What a machine leaves: a project gone, a spec none reads, points it never recorded, and
+        another model's collection. Returns the source it never recorded."""
+        from cortex_memory.push import resolve, wire
+        from cortex_memory.sources import Source, working_tree
+        root = self.workspace("ws")
+        self.engine_for()
+        spec = self.base / "versions" / "9.9.9"
+        write(spec, {"agents/roles/architect.md": "# Architect\n\nDraws the boxes.\n"})
+        source = Source("cortex-spec@9.9.9", "spec", spec.as_posix(), "", "9.9.9")
+        task = self.engine.index_local(str(root), [vars(source), *(wire(i) for i in resolve(root)[1])])
+        while task.state == "running":
+            time.sleep(0.05)
+        self.assertEqual(task.state, "done", task.error)
+        other = Source("example.test/other", "git", spec.as_posix(), "local:/another/machine")
+        self.engine.require().index(other, working_tree(source))
+        self.engine.store.ensure_collection("cortex_documents__other", model_id="other", dimension=4, sparse=False)
+        shutil.rmtree(root)
+        return other
+
+    def collections(self):
+        return {info.name for info in self.engine.store.collections()}
+
+    def test_drop_stale_empties_a_store_of_this_machine(self):
+        self.stale()
+        self.assertEqual(len(self.engine.drop_stale()["checkouts"]), 1)
+        self.assertEqual(self.points(), set())
+        self.assertEqual(self.collections(), {self.engine.collection})
+        self.assertEqual(self.engine.drop_stale(), {"checkouts": [], "sources": [], "collections": []})
+
+    def test_what_drop_stale_removed_is_read_again_when_searched(self):
+        root = self.workspace("ws")
+        guide = repository(self.base / "guide", GUIDE, origin="https://example.test/team/guide.git")
+        items, _ = self.index(root, extra=[guide])
+        self.index(root)                                       # the project names the guide no longer
+        self.assertEqual(len(self.engine.drop_stale()["sources"]), 1)
+        self.assertNotIn("example.test/team/guide", self.points())
+        self.assertTrue(self.engine.search("install the product", [self.wire(items, "example.test/team/guide")]))
+
+    def test_drop_stale_leaves_what_may_be_another_machine_s(self):
+        other = self.stale()
+        self.engine.settings = replace(self.engine.settings, qdrant_url="http://qdrant.example.test:6333")
+        self.assertEqual(len(self.engine.drop_stale()["checkouts"]), 1)
+        self.assertEqual(self.points(), {other.id, "cortex-spec@9.9.9"})
+        self.assertEqual(self.collections(), {self.engine.collection, "cortex_documents__other"})
+        self.assertIn("qdrant server", self.engine.status()["warnings"][0])
 
     @staticmethod
     def wire(items, source_id):
