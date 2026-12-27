@@ -70,6 +70,12 @@ class LocalServiceTest(unittest.TestCase):
         self.assertTrue(any(h["path"] == "docs/guide.md" for h in found["hits"]), found)
         self.assertEqual(found["hits"][0]["role"], "developer")
 
+    def test_a_first_search_reads_the_docs_roots_of_its_command(self):
+        write(self.project, {"notes/a.md": "# Notes\n\nWhat answers by meaning.\n"})
+        self.env["CORTEX_MEMORY_DOCS"] = "notes"
+        found = json.loads(self.run_cli("search", "what answers by meaning", "--class", "docs", "--json").stdout)
+        self.assertEqual({h["path"] for h in found["hits"]}, {"notes/a.md"})
+
     def test_the_service_runs_no_code_of_the_folder_its_command_runs_in(self):
         ran = self.project.parent / "ran"
         for name in ("secrets", "uvicorn", "cortex_memory"):

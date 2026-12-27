@@ -152,7 +152,7 @@ def cmd_index(settings, args) -> int:
 def _sources(settings, args, layers=(), services=()):
     from .push import narrow, resolve, wire
     _, items = resolve(Path.cwd(), args.sources or settings.sources)
-    return [wire(i) for i in narrow(items, layers, services)]
+    return [wire(i, settings.docs) for i in narrow(items, layers, services)]
 
 
 def cmd_search(settings, args) -> int:

@@ -46,24 +46,24 @@ class WorkspaceTest(unittest.TestCase):
         repository(root / "api", SERVICE, origin="git@example.test:team/api.git")
         return root
 
-    def engine_for(self):
+    def engine_for(self, **extra):
         import os
         from cortex_memory.engine import Engine
         from cortex_memory.settings import load
         os.environ["CORTEX_MEMORY_TESTING"] = "1"
         settings = load(environ={"CORTEX_MEMORY_HOME": str(self.base / "home"), "CORTEX_MEMORY_TESTING": "1",
-                                 "CORTEX_MEMORY_EMBEDDER": "testing"})
+                                 "CORTEX_MEMORY_EMBEDDER": "testing", **extra})
         self.engine = Engine(settings, server=False)
         self.engine.open()
         self.engine.load()
         self.engine.require()
         return self.engine
 
-    def index(self, root: Path, extra=()):
+    def index(self, root: Path, extra=(), docs=None):
         from cortex_memory.push import resolve, wire
         _, items = resolve(root, [str(p) for p in extra])
         engine = self.engine or self.engine_for()
-        task = engine.index_local(str(root), [wire(i) for i in items])
+        task = engine.index_local(str(root), [wire(i) for i in items], docs=docs)
         while task.state == "running":
             time.sleep(0.05)
         self.assertEqual(task.state, "done", task.error)
@@ -114,6 +114,45 @@ class WorkspaceTest(unittest.TestCase):
         hits = self.engine.search("install the product", [self.wire(items, "example.test/team/guide")])
         self.assertEqual(hits[0]["path"], "src/content/docs/start.mdx")
         self.assertEqual(hits[0]["role"], "docs")
+
+    def searched(self, root: Path, docs=None):
+        """The docs a search of the project finds, its checkouts read again first."""
+        from cortex_memory.push import resolve, wire
+        self.engine.refreshed.clear()
+        found = self.engine.search("notes and docs", [wire(i, docs) for i in resolve(root)[1]], classes=["docs"])
+        return sorted({hit["path"] for hit in found})
+
+    def test_the_docs_roots_an_index_was_given_hold_until_the_next(self):
+        root, other = self.base / "one", self.base / "two"
+        for folder in (root, other):
+            write(folder, {"docs/a.md": "# Docs\n\nThe docs.\n", "notes/b.md": "# Notes\n\nThe notes.\n"})
+        self.engine_for(CORTEX_MEMORY_DOCS="notes")          # what started the service says nothing of a project
+        self.index(root, docs=["notes"])
+        self.assertEqual(self.searched(root), ["notes/b.md"])
+        self.assertEqual(self.searched(root, ["docs"]), ["notes/b.md"])
+        self.assertEqual(self.searched(other), ["docs/a.md"])
+        self.index(root)
+        self.assertEqual(self.searched(root), ["docs/a.md"])
+
+    def test_a_checkout_two_projects_name_is_read_one_way(self):
+        shared = repository(self.base / "guide", {"docs/a.md": "# Docs\n\nThe docs.\n",
+                                                  "notes/b.md": "# Notes\n\nThe notes.\n"},
+                            origin="https://example.test/team/guide.git")
+        one, two = self.workspace("one"), self.workspace("two")
+        self.index(one, extra=[shared])
+        self.index(two, extra=[shared], docs=["notes"])
+        rows = [row for entry in self.engine.state().values() for row in entry["sources"]
+                if row["id"] == "example.test/team/guide"]
+        self.assertEqual([row["docs"] for row in rows], [["notes"], ["notes"]])
+
+    def test_a_source_the_project_no_longer_names_leaves_its_record(self):
+        root = self.workspace("ws")
+        guide = repository(self.base / "guide", GUIDE, origin="https://example.test/team/guide.git")
+        named = lambda: [row["id"] for row in self.engine.state()[str(root)]["sources"]]      # noqa: E731
+        self.index(root, extra=[guide])
+        self.assertIn("example.test/team/guide", named())
+        self.index(root)
+        self.assertNotIn("example.test/team/guide", named())
 
     @staticmethod
     def wire(items, source_id):

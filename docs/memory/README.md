@@ -77,7 +77,7 @@ process list. A token is read from its variable, or from the file its `_FILE` va
 | Variable | Means |
 |---|---|
 | `CORTEX_MEMORY_HOME` | the data folder; default `~/.cortex/memory`, under `CORTEX_HOME` when that is set |
-| `CORTEX_MEMORY_DOCS` | docs roots for a local index, joined by the system's path separator |
+| `CORTEX_MEMORY_DOCS` | docs roots for a local index, joined by the system's path separator; those of a project's last `index` hold until its next |
 | `CORTEX_MEMORY_SOURCES` | checkouts added to the project's sources |
 | `CORTEX_MEMORY_URL` | a server: when set, every command is its client, and nothing local starts |
 | `CORTEX_MEMORY_TOKEN`, `CORTEX_MEMORY_INDEX_TOKEN` | the server's read token and index token |

@@ -23,8 +23,8 @@ def run(settings: Settings, cwd: Path) -> int:
     _, items = resolve(cwd, settings.sources)
     client = connect(settings)               # joins the service, or starts it, now: not at the first call
 
-    def sources(layers=(), services=()) -> List[Dict[str, str]]:
-        return [wire(i) for i in narrow(items, layers, services)]
+    def sources(layers=(), services=()) -> List[Dict[str, Any]]:
+        return [wire(i, settings.docs) for i in narrow(items, layers, services)]
 
     server = MCPServer("cortex-memory", version=__version__,
                        instructions="Search this project's spec, team layers, services and docs by meaning.")

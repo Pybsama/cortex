@@ -160,10 +160,16 @@ def build_store(settings: Settings):
 
 # -- sources on the wire -----------------------------------------------------------------------
 
+def wire_docs(docs: Any) -> None:
+    if docs is not None and not (isinstance(docs, list) and all(isinstance(d, str) for d in docs)):
+        raise Refused("`docs` is a list of folders")
+
+
 def wire_source(raw: Mapping[str, Any]) -> Tuple[Source, str, str]:
     """A source as a request names it, with its role and its alias in the caller's project."""
     if not isinstance(raw, Mapping) or not isinstance(raw.get("id"), str) or not raw["id"]:
         raise Refused("each source is an object with its `id`")
+    wire_docs(raw.get("docs"))
     kind = raw.get("kind", "git")
     if kind not in KINDS:
         raise Refused(f"a source's kind is git, spec or local, not {kind!r}")
@@ -307,8 +313,9 @@ class Engine:
             resolved.append((source, role, alias))
         return resolved
 
-    def _refresh(self, source: Source) -> None:
-        """Locally, re-read a checkout before a search, at most once every 30 seconds (§3.8)."""
+    def _refresh(self, source: Source, docs: Optional[Sequence[str]]) -> None:
+        """Locally, re-read a checkout before a search, at most once every 30 seconds (§3.8). The docs
+        roots its last ``index`` was given hold until the next; ``docs`` are those of a first read."""
         if self.server or not source.root or not Path(source.root).is_dir():
             return
         key = (source.id, source.ref)
@@ -317,8 +324,33 @@ class Engine:
         with self.writing:
             if time.time() - self.refreshed.get(key, 0.0) < REFRESH_EVERY:
                 return
-            self.require().index(source, working_tree(source), docs=self.settings.docs)
+            recorded = self._recorded(source)
+            self.require().index(source, working_tree(source), docs=recorded["docs"] if recorded else docs)
             self.refreshed[key] = time.time()
+
+    def _recorded(self, source: Source) -> Optional[dict]:
+        """What ``checkouts.json`` holds of a checkout: the same in every project that names it."""
+        rows = [row for entry in self.state().values() for row in entry["sources"]
+                if (row["id"], row["ref"]) == (source.id, source.ref)]
+        return rows[0] if rows else None
+
+    def _remember(self, project: str, source: Source, role: str, alias: str,
+                  docs: Optional[Sequence[str]]) -> None:
+        """Record a checkout just read, in ``project`` and in each other that names it."""
+        facts = {"docs": None if docs is None else list(docs)}
+        with self.lock:
+            data = self.state()
+            entry = data.setdefault(project, {"sources": []})
+            key = (source.id, source.ref)
+            if key not in [(row["id"], row["ref"]) for row in entry["sources"]]:
+                entry["sources"].append({"id": source.id, "ref": source.ref})
+            for name, other in data.items():
+                for row in other["sources"]:
+                    if (row["id"], row["ref"]) == key:
+                        row.update(facts, kind=source.kind, root=source.root, spec_version=source.spec_version)
+                        if name == project:
+                            row.update(role=role, alias=alias)
+            write_json(self.state_file, data)
 
     def search(self, query: str, sources: Sequence[Mapping[str, Any]], *, limit: int = 8,
                classes: Sequence[str] = ()) -> List[dict]:
@@ -335,8 +367,9 @@ class Engine:
         resolved = self._resolve(sources)
         if not resolved:
             return []
+        given = {(raw["id"], raw.get("ref", "")): raw.get("docs") for raw in sources}
         for source, _, _ in resolved:
-            self._refresh(source)
+            self._refresh(source, given.get((source.id, source.ref)))
         roles = {(s.id, s.ref): (role, alias) for s, role, alias in resolved}
         hits = indexer.search(query, [s for s, _, _ in resolved], limit=limit, classes=tuple(classes))
         found = []
@@ -407,7 +440,7 @@ class Engine:
                     for i, r in sorted(self.state().get(self.collection, {}).items())]
         seen = {}
         for project in self.state().values():
-            for raw in project.get("sources", []):
+            for raw in project["sources"]:
                 source, role, alias = wire_source(raw)
                 seen.setdefault((source.id, source.ref), (source, role, alias))
         return list(seen.values())
@@ -419,6 +452,7 @@ class Engine:
         if self.server:
             raise Refused("a server takes pushes of commits, not checkouts: `cortex-memory index` with "
                           "CORTEX_MEMORY_URL pushes")
+        wire_docs(docs)
         resolved = [wire_source(raw) for raw in sources]
         for source, _, _ in resolved:
             if not source.root or not Path(source.root).is_dir():
@@ -429,18 +463,18 @@ class Engine:
             indexer = self.require()
             for source, role, alias in resolved:
                 with self.writing:
-                    report = indexer.index(source, working_tree(source),
-                                           docs=docs if docs is not None else self.settings.docs, rebuild=rebuild)
+                    report = indexer.index(source, working_tree(source), docs=docs, rebuild=rebuild)
                     self.refreshed[(source.id, source.ref)] = time.time()
+                    self._remember(project, source, role, alias, docs)
                 row = asdict(report)
                 row.update(role=role, alias=alias, ref=source.ref)
                 task.reports.append(row)
                 task.done += 1
-            with self.lock:
+            named = {(source.id, source.ref) for source, _, _ in resolved}
+            with self.lock:                                    # the sources the project no longer names
                 data = self.state()
-                data[project] = {"sources": [dict(id=s.id, kind=s.kind, root=s.root, ref=s.ref,
-                                                  spec_version=s.spec_version, role=r, alias=a)
-                                             for s, r, a in resolved], "indexed_at": now()}
+                entry = data.setdefault(project, {"sources": []})
+                entry["sources"] = [row for row in entry["sources"] if (row["id"], row["ref"]) in named]
                 write_json(self.state_file, data)
         return self._start(task, work)
 
@@ -456,7 +490,7 @@ class Engine:
             live: Dict[Tuple[str, str], bool] = {}
             for project, entry in list(data.items()):
                 gone = not Path(project).is_dir()
-                for raw in entry.get("sources", []):
+                for raw in entry["sources"]:
                     source, _, _ = wire_source(raw)
                     alive = not gone and (source.kind == "spec" or Path(source.root).is_dir())
                     live[(source.id, source.ref)] = live.get((source.id, source.ref), False) or alive
@@ -570,7 +604,7 @@ class Engine:
                     entries.pop(source_id, None)
             else:
                 for entry in data.values():
-                    entry["sources"] = [s for s in entry.get("sources", []) if s.get("id") != source_id]
+                    entry["sources"] = [s for s in entry["sources"] if s["id"] != source_id]
             write_json(self.state_file, data)
             self.refreshed = {k: v for k, v in self.refreshed.items() if k[0] != source_id}
         return {"source": source_id, "points": dropped}

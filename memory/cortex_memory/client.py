@@ -180,10 +180,6 @@ def _spawn(settings: Settings) -> subprocess.Popen:
     for name in SECRETS:                  # a server's tokens, which would make a server of the service
         env.pop(name, None)
         env.pop(f"{name}_FILE", None)
-    for attr, var in (("docs", "CORTEX_MEMORY_DOCS"),):
-        value = getattr(settings, attr)
-        if value is not None:
-            env[var] = os.pathsep.join(value)
     if settings.models:
         env["CORTEX_MEMORY_MODELS"] = settings.models
     # Neither run in the command's folder, a project's, nor reading its modules: -P keeps the

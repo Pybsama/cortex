@@ -12,7 +12,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .client import Client, ClientError
 from .sections import split_sections
@@ -37,12 +37,14 @@ def resolve(start: Path, sources: Sequence[str] = ()) -> Tuple[Path, List[Projec
     return root, project_sources(root, extra)
 
 
-def wire(item: ProjectSource) -> Dict[str, str]:
-    """A source as a request names it, with its first role in the project."""
+def wire(item: ProjectSource, docs: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """A source as a request names it, with its first role in the project, and the docs roots that
+    replace its own (``CORTEX_MEMORY_DOCS``), when they do."""
     source = item.source
     role, alias = item.roles[0] if item.roles else ("", "")
-    return {"id": source.id, "kind": source.kind, "root": source.root, "ref": source.ref,
-            "spec_version": source.spec_version, "role": role, "alias": alias}
+    row = {"id": source.id, "kind": source.kind, "root": source.root, "ref": source.ref,
+           "spec_version": source.spec_version, "role": role, "alias": alias}
+    return row if docs is None else {**row, "docs": list(docs)}
 
 
 def narrow(items: Sequence[ProjectSource], layers: Sequence[str] = (), services: Sequence[str] = ()) -> List[ProjectSource]:
