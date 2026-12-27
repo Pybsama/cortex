@@ -23,7 +23,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from cortex_core.vectors import SparseVector
 
-from .transport import header_secret, reason
+from .transport import header_secret, opener, reason
 
 
 class EmbedderError(Exception):
@@ -187,6 +187,7 @@ class OpenAICompatibleEmbedder:
             raise EmbedderError(f"the external embedder's key: {error}") from None
         if key_env and not self._key:
             raise EmbedderError(f"the external embedder's key is read from ${key_env}, which is not set")
+        self._opener = opener(self._endpoint)
         self._timeout = timeout
         self._batch = batch
         self.window = window
@@ -236,10 +237,11 @@ class OpenAICompatibleEmbedder:
             headers["Authorization"] = f"Bearer {self._key}"
         request = urllib.request.Request(self._endpoint, data=body, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
+            with self._opener.open(request, timeout=self._timeout) as response:
                 answer = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
-            raise EmbedderError(f"{self._endpoint} answered {error.code}: check the model's name and the key") from None
+            check = "give the URL it redirects to" if 300 <= error.code < 400 else "check the model's name and the key"
+            raise EmbedderError(f"{self._endpoint} answered {error.code}: {check}") from None
         except (urllib.error.URLError, OSError, ValueError) as error:
             raise EmbedderError(f"{self._endpoint} could not be read ({reason(error)}): check its URL") from None
         try:

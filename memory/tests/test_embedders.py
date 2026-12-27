@@ -23,6 +23,7 @@ from cortex_core.vectors import Embedder                                  # noqa
 from cortex_memory.chunking import chunk_section                          # noqa: E402
 from cortex_memory.embedders import (MODELS, EmbedderError,               # noqa: E402
                                      OpenAICompatibleEmbedder)
+from cortex_memory.transport import here                                  # noqa: E402
 
 
 class _Endpoint(BaseHTTPRequestHandler):
@@ -31,11 +32,25 @@ class _Endpoint(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):                             # where a redirect followed lands
+        type(self).seen.append((self.path, self.headers.get("Authorization"), None))
+        payload = b'{"data": [{"index": 0, "embedding": [1.0]}]}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).seen.append((self.path, self.headers.get("Authorization"), body))
         if body["model"] == "missing":
             self.send_response(404)
+            self.end_headers()
+            return
+        if body["model"] == "moved":
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/elsewhere")
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         data = [{"index": i, "embedding": [float(len(t)), 1.0, 0.5]} for i, t in enumerate(body["input"])]
@@ -104,6 +119,27 @@ class OpenAICompatibleTest(unittest.TestCase):
             self.make(model="missing").embed_query("x")
         with self.assertRaises(EmbedderError):
             OpenAICompatibleEmbedder("ftp://host", "m")
+
+    def test_a_redirect_is_not_followed(self):
+        with self.assertRaises(EmbedderError) as refused:
+            self.make(model="moved").embed_query("x")
+        self.assertIn("302", str(refused.exception))
+        self.assertEqual([path for path, _, _ in _Endpoint.seen], ["/v1/embeddings"], "the key went to one place")
+
+    def test_a_proxy_never_stands_before_an_endpoint_of_this_machine(self):
+        proxied = {"http_proxy": self.url, "no_proxy": "", "NO_PROXY": ""}
+        with mock.patch.dict(os.environ, proxied):
+            self.make().embed_query("x")
+            OpenAICompatibleEmbedder("http://embed.example.test", "m").embed_query("x")
+        self.assertEqual([path for path, _, _ in _Endpoint.seen],
+                         ["/v1/embeddings", "http://embed.example.test/v1/embeddings"])
+
+    def test_this_machine_is_known_however_it_is_written(self):
+        for host in ("127.0.0.1", "127.0.0.2", "127.1", "2130706433", "localhost", "LOCALHOST", "localhost.", "[::1]",
+                     "0.0.0.0", "[::]", "qdrant.localhost"):
+            self.assertTrue(here(f"http://{host}:6333"), host)
+        for host in ("10.0.0.1", "example.test", "localhost.example.test", "notlocalhost", "[2001:db8::1]"):
+            self.assertFalse(here(f"http://{host}:6333"), host)
 
     def test_no_error_shows_the_key(self):
         os.environ["CORTEX_TEST_EMBEDDER_KEY"] = "sk-SECRET\n"                   # as `echo` leaves it in a file
