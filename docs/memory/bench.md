@@ -118,10 +118,12 @@ between these two. The smallest n, from 25 by 5 (from 50 by 10 when pooled), who
 The identifiers' test compares hybrid with dense alone, whose numbers phase 3 measures: BM25's
 recall stands in for dense alone until then, and phase 3 runs the simulation again with dense's.
 
-### The answers level — pending
+### The answers level — with #39
 
-> **Pending, for the maintainer:** the answers level has not been run. It needs a model endpoint
-> and a key — `CORTEX_MEMORY_BENCH_URL`, `CORTEX_MEMORY_BENCH_KEY_ENV`,
+> The answers level has not been run. The maintainer deferred it on 2026-12-27 to
+> [#39](https://github.com/xod-labs/cortex/issues/39), which sets the cut and needs it
+> ([ADR-016 §9](../adr/ADR-016-memory-engine.md#9-amendments)): no choice recorded here waits for it.
+> It needs a model endpoint and a key — `CORTEX_MEMORY_BENCH_URL`, `CORTEX_MEMORY_BENCH_KEY_ENV`,
 > `CORTEX_MEMORY_BENCH_ANSWERER` and `CORTEX_MEMORY_BENCH_JUDGE`, an OpenAI-compatible
 > `/v1/chat/completions` — and is run by hand, never in CI. Its results, with the answering model's
 > id, the judge's id and the rubric's commit, land here as their own line.

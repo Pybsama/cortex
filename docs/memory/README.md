@@ -129,7 +129,8 @@ cortex-memory index
   of the command that starts it. A command whose settings differ from the running service's says so.
 - **Going back is quick.** Each model, at each window, has its own collection, and the previous one is
   kept: `cortex-memory index` then embeds only what changed since. Once your choice is made,
-  `cortex-memory index --drop-stale` removes the others.
+  `cortex-memory index --drop-stale` removes the others — but on a qdrant server, where another
+  machine may use them: there, drop the collection yourself.
 
 ### An external embedder
 
