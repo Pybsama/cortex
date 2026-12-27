@@ -26,6 +26,7 @@ import cortex_core
 
 from .settings import Settings
 from .sources import repository_root
+from .transport import opener
 
 START_TIMEOUT = 120.0
 POLL = 0.5
@@ -75,6 +76,7 @@ class Client:
         self.token = token
         self.index_token = index_token or token
         self.server = server
+        self._opener = opener(self.base)
 
     def request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None, *,
                 index: bool = False, timeout: float = 60.0) -> Any:
@@ -86,13 +88,15 @@ class Client:
         if token:
             request.add_header("Authorization", f"Bearer {token}")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8") or "null")
         except urllib.error.HTTPError as error:
             try:
                 message = json.loads(error.read().decode("utf-8")).get("error", error.reason)
             except (ValueError, AttributeError):
                 message = str(error.reason)
+            if 300 <= error.code < 400:
+                message = f"{self.base} answered {error.code}: give CORTEX_MEMORY_URL the address it redirects to"
             raise ClientError(error.code, message) from None
         except (urllib.error.URLError, OSError) as error:
             reason = getattr(error, "reason", error)

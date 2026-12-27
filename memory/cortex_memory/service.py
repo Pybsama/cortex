@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import contextlib
 import hmac
-import ipaddress
 import json
 import os
 import secrets
@@ -29,6 +28,7 @@ from typing import Any, Dict, List, Optional
 
 from .engine import API_VERSION, Engine, Refused, write_json
 from .settings import Settings
+from .transport import loopback
 
 IDLE_STOP = 30 * 60.0                     # a local service stops after 30 minutes without a request
 DEFAULT_PORT = 6390                       # the image's
@@ -39,13 +39,6 @@ READ_PATHS = ("/mcp", "/v1/search", "/v1/status")
 def _json(status: int, body: Any):
     from starlette.responses import JSONResponse
     return JSONResponse(body, status_code=status)
-
-
-def loopback(host: str) -> bool:
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return host == "localhost"
 
 
 class Guard:
