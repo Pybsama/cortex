@@ -1,7 +1,9 @@
 """Where a file comes from, and which files a source holds (ADR-016 §3.4).
 
-- A file of a synced spec — a release in Cortex's store, ``~/.cortex/versions/<version>`` — is in
-  the source ``cortex-spec@<version>``. A spec read from a checkout is its repository's.
+- A file of a synced spec — a release in Cortex's store, ``~/.cortex/versions/<version>``, or the
+  copy ``cortex sync`` made of one in the project — is in the source ``cortex-spec@<version>``,
+  never in the one whose folder holds the copy. A copy can be edited: it has a ref of its own, as a
+  checkout has, and no other project reads it. A spec read from a checkout is its repository's.
 - Any other file is in the nearest git repository holding it, identified by its ``origin`` remote,
   normalised to ``host/path``.
 - A file in no repository, or in one without a remote, is in a local source, identified by its
@@ -15,6 +17,7 @@ project's view (``project_sources``), resolved by the caller.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -30,6 +33,7 @@ LOCAL_FILE = "cortex.local.toml"
 LAYERS = ("roles", "capabilities", "workflows", "personalities")
 CONTEXT_FILES = ("project-overview.md", "project-context.md")
 MARKDOWN = (".md", ".mdx")
+SPEC_COPY = ".synced"             # what `cortex sync` writes at the root of a copy of the spec
 OVERLAY_HEADER = "<!-- OVERLAY"
 # Folders a local source never walks into: dependency trees, as the service scan skips them.
 _SKIPPED_DIRS = {".git", "node_modules", "vendor", ".venv", "__pycache__"}
@@ -112,7 +116,7 @@ class Source:
     id: str                   # "github.com/xod-labs/cortex", "cortex-spec@1.9.0", or an absolute path
     kind: str                 # "git", "spec" or "local"
     root: str                 # the checkout, store folder or folder the files are read from
-    ref: str                  # locally "local:<checkout>"; "" for a spec; on a server, the branch
+    ref: str                  # locally "local:<checkout>"; "" for the store's spec; on a server, the branch
     spec_version: str = ""
 
     @property
@@ -135,6 +139,15 @@ def spec_version_of(path: Path, environ: Mapping[str, str] = os.environ) -> Opti
     return relative.parts[0] if relative.parts else None
 
 
+def _copied_version(path: Path) -> Optional[str]:
+    """The version of the copy of a release at ``path``; ``None`` for any other folder."""
+    try:
+        version = json.loads((path / SPEC_COPY).read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return version if isinstance(version, str) and version else None
+
+
 def _posix(path: Path) -> str:
     return path.resolve().as_posix()
 
@@ -150,6 +163,9 @@ def source_for(path: Path, environ: Mapping[str, str] = os.environ) -> Source:
     if version is not None:
         store = cortex_home(environ) / "versions" / version
         return Source(f"cortex-spec@{version}", "spec", _posix(store), "", version)
+    version = _copied_version(path)
+    if version is not None:
+        return Source(f"cortex-spec@{version}", "spec", _posix(path), f"local:{_posix(path)}", version)
     repo = repository_root(path)
     if repo is None:
         return local_source(path)
@@ -163,10 +179,13 @@ def source_for(path: Path, environ: Mapping[str, str] = os.environ) -> Source:
 # -- trees: the files a source is read from ----------------------------------------------------
 
 class Tree:
-    """A source's files, as relative posix paths, and how to read one."""
+    """A source's files, as relative posix paths, and how to read one. A copy of the spec in it is
+    left out: it is a source of its own."""
 
     def __init__(self, paths: Iterable[str], read: Callable[[str], bytes]):
-        self.paths = sorted(set(paths))
+        paths = set(paths)
+        copies = tuple(p[:-len(SPEC_COPY)] for p in paths if p.endswith("/" + SPEC_COPY))
+        self.paths = sorted(p for p in paths if not p.startswith(copies))
         self._read = read
 
     def read(self, path: str) -> bytes:

@@ -121,11 +121,15 @@ def git(cwd, *args):
                     "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def repo(path: Path, remote=None, files=None):
+def write(path: Path, files):
     path.mkdir(parents=True, exist_ok=True)
-    for rel, text in (files or {}).items():
+    for rel, text in files.items():
         (path / rel).parent.mkdir(parents=True, exist_ok=True)
         (path / rel).write_text(text, encoding="utf-8")
+
+
+def repo(path: Path, remote=None, files=None):
+    write(path, files or {})
     git(path, "init", "-q")
     if remote:
         git(path, "remote", "add", "origin", remote)
@@ -205,6 +209,26 @@ class WorkspaceTest(unittest.TestCase):
         local = working_tree(source)
         self.assertNotIn("secret.md", local.paths)
         self.assertIn("capabilities/new.md", local.paths)
+
+    def test_a_copy_of_the_spec_in_the_project_is_the_spec_s_source(self):
+        copy = {"cortex.local.toml": 'spec = "cortex"\n', "cortex/.synced": '{"version": "1.11.0"}',
+                "cortex/agents/roles/base.md": "# Base", "cortex/docs/adr.md": "# Why", "project-context.md": "# Ours"}
+        ignored = {".gitignore": "/cortex\ncortex.local.toml\n"}
+        for name, files, remote in (("ignored", {**copy, **ignored}, True), ("committed", copy, True),
+                                    ("no repository", copy, False)):
+            with self.subTest(name):
+                root = Path(self.tmp.name) / name
+                if remote:
+                    repo(root, "git@github.com:org/ws.git", files)
+                else:
+                    write(root, files)
+                held = {p.source.id: (p.roles[0][0], dict(select(working_tree(p.source)).files))
+                        for p in project_sources(root, environ=self.env)}
+                self.assertEqual(held.pop("cortex-spec@1.11.0"),
+                                 ("spec", {"agents/roles/base.md": "cascade", "docs/adr.md": "docs"}))
+                self.assertEqual([files for _, files in held.values()], [{"project-context.md": "cascade"}])
+                self.assertEqual(source_for(root / "cortex", self.env).ref,
+                                 f"local:{(root / 'cortex').resolve().as_posix()}", "its text is no other project's")
 
     def test_a_repository_without_remote_is_local(self):
         bare = repo(Path(self.tmp.name) / "noremote", None, {"a.md": "a"})
