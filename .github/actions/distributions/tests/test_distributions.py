@@ -8,11 +8,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 import urllib.error
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -240,6 +242,53 @@ class WorkflowTest(unittest.TestCase):
     def step(self, name):
         return self.text.split(f"- name: {name}\n")[1].split("\n      - ")[0]
 
+    def run_step(self, name, commands, **env):
+        """A step's shell, its commands replaced: (exit code, what it printed, its outputs)."""
+        script = textwrap.dedent(self.step(name).split("run: |\n")[1])
+        with tempfile.TemporaryDirectory() as folder:
+            for command, body in commands.items():
+                path = Path(folder) / command
+                path.write_text(f"#!/bin/bash\n{body}\n")
+                path.chmod(0o755)
+            outputs = Path(folder) / "outputs"
+            outputs.touch()
+            done = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True, timeout=60,
+                                  env=dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}", GITHUB_OUTPUT=str(outputs),
+                                           GITHUB_REPOSITORY="o/r", **env))
+            return done.returncode, done.stdout, dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+
+    def test_an_image_is_tagged_once_attested_and_never_pushed_twice(self):
+        image = {"IMAGE": "ghcr.io/o/cortex-memory", "TAG": "0.1.0-core0.1.0"}
+        inspect = 'test "$*" = "buildx imagetools inspect ghcr.io/o/cortex-memory:0.1.0-core0.1.0"'
+        verify = 'test "$*" = "attestation verify oci://ghcr.io/o/cortex-memory:0.1.0-core0.1.0 --repo o/r"'
+        for said, attested, code, outputs in (
+                ("", True, 0, {"pushed": "true"}), ("", False, 1, {}), ("ERROR: ghcr.io/o/cortex-memory:0: not found", True, 0, {}),
+                ("ERROR: unexpected status from GET request to https://ghcr.io/token: 403 Forbidden", True, 0, {}),
+                ("ERROR: unexpected status from HEAD request: 503 Service Unavailable", True, 1, {})):
+            with self.subTest(said=said, attested=attested):
+                got = self.run_step("Pushed already", {
+                    "docker": f"{inspect} || {{ echo \"pushed=$*\" >> $GITHUB_OUTPUT; exit 0; }}\n"
+                              f"echo '{said}' >&2; exit {int(bool(said))}",
+                    "gh": f"{verify} || exit 1; exit {int(not attested)}"}, **image)
+                self.assertEqual((got[0], got[2]), (code, outputs), got[1])
+                self.assertEqual("::error::" in got[1], bool(code))
+        steps = self.text.split("\n  image:\n")[1].split("\n      - ")
+        build, = [s for s in steps if "docker/build-push-action@" in s]
+        attest, = [s for s in steps if "actions/attest-build-provenance@" in s]
+        tags, = [s for s in steps if s.startswith("name: Tags\n")]
+        self.assertLess(steps.index(build), steps.index(attest))
+        self.assertLess(steps.index(attest), steps.index(tags))
+        self.assertIn("push-by-digest=true", build)
+        self.assertNotIn("tags:", build)
+        self.assertIn("subject-digest: ${{ steps.push.outputs.digest }}", attest)
+        self.assertIn("DIGEST: ${{ steps.push.outputs.digest }}", tags)
+        for step in (build, attest, tags):
+            self.assertIn("if: steps.exists.outputs.pushed != 'true'", step)
+
+    def test_the_image_s_job_runs_when_a_version_moved(self):
+        self.assertTrue(self.text.split("\n  image:\n")[1].startswith(
+            "    name: image\n    needs: [build, publish]\n    if: needs.build.outputs.image == 'true'\n"))
+
     def test_the_release_s_box_decides_nothing(self):
         self.assertNotIn("release.prerelease", self.text)
         self.assertIn("TAG: ${{ github.event.release.tag_name }}", self.step("Plan"))
@@ -255,6 +304,26 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(publish), 3)
         for step in publish:
             self.assertTrue(step.startswith("if: needs.build.outputs.wheels != '0'"), step)
+
+    def test_the_plan_s_outputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo, out = Repo(Path(folder) / "repo"), Path(folder) / "out"
+            repo.commit({"core/pyproject.toml": CORE_TOML.format(v="0.1.0"),
+                         "memory/pyproject.toml": MEMORY_TOML.format(v="0.1.0")}, tag="1.11.0")
+            for tag, holds, expected in (
+                    ("1.11.0", set(), {"index": d.PYPI, "image-tag": "0.1.0-core0.1.0", "image-line": "0.1", "image": "true"}),
+                    # The registry says whether the image is there: a run whose wheels are up may have ended before it.
+                    ("1.11.1", {("xodlabs-cortex-core", "0.1.0"), ("xodlabs-cortex-memory", "0.1.0")},
+                     {"index": d.PYPI, "image-tag": "0.1.0-core0.1.0", "image-line": "0.1", "image": "true"}),
+                    ("1.12.0-rc.1", {("xodlabs-cortex-core", "0.1.0"), ("xodlabs-cortex-memory", "0.1.0")},
+                     {"index": d.TESTPYPI, "image-tag": "0.1.0-core0.1.0", "image-line": "", "image": "false"}),
+                    ("1.12.0-rc.1", {("xodlabs-cortex-memory", "0.1.0")},
+                     {"index": d.TESTPYPI, "image-tag": "0.1.0-core0.1.0.dev7", "image-line": "", "image": "true"})):
+                out.write_text("")
+                with mock.patch.dict(os.environ, GITHUB_OUTPUT=str(out)), mock.patch("builtins.print"), \
+                        mock.patch.object(d, "plan", lambda root, plan=d.plan, holds=holds, **k: plan(root, lookup=pypi(holds), **k)):
+                    d.main(["--root", str(repo.root), "plan", "--tag", tag, "--run", "7"])
+                self.assertEqual(dict(line.split("=", 1) for line in out.read_text().splitlines()), expected)
 
     def test_each_index_has_its_publication(self):
         steps = [s for s in self.text.split("\n      - ") if "pypa/gh-action-pypi-publish@" in s]

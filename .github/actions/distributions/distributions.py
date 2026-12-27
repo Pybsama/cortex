@@ -8,9 +8,10 @@
     distributions.py plan --tag TAG --run RUN
         What the publication of a release's tag does with each distribution: build the one whose
         version this release moves — PyPI does not hold it, or holds it since the previous release:
-        a run of this publication put it there —, and leave the others alone. The tag alone says which index: X.Y.Z goes to
-        PyPI, any other is a candidate, for TestPyPI, where a version PyPI does not hold becomes
-        X.Y.Z.devRUN, and a component that moves with its core requires that core exactly.
+        a run of this publication put it there —, and leave the others alone. The tag alone says
+        which index: X.Y.Z goes to PyPI, any other is a candidate, for TestPyPI, where a version PyPI
+        does not hold becomes X.Y.Z.devRUN, and a component that moves with its core requires that
+        core exactly. A release's image is always asked for: the registry says whether it is there.
     distributions.py set-versions PLAN.json
         Write the plan's versions into the pyproject.toml files, before building.
     distributions.py wheels PLAN.json --out FOLDER
@@ -249,7 +250,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(text)
         if args.output:
             args.output.write_text(text, encoding="utf-8")
-        output(index=chosen["index"], image_tag=chosen["image_tag"], image_line=chosen["image_line"])
+        image = chosen["index"] == PYPI or any(chosen[dist.name]["build"] for dist in DISTRIBUTIONS)
+        output(index=chosen["index"], image_tag=chosen["image_tag"], image_line=chosen["image_line"],
+               image=str(image).lower())
         return 0
     if args.command == "set-versions":
         set_versions(args.root, json.loads(args.plan.read_text(encoding="utf-8")))

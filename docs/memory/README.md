@@ -153,5 +153,5 @@ searched. Sending some layers to the server and others to the local service is #
 `xodlabs-cortex-memory` and `xodlabs-cortex-core` each carry their own semver version, separate from
 the Cortex release. The component requires `xodlabs-cortex-core>=0.1,<0.2`.
 
-The image is tagged `<component>-core<core>`, for example `0.1.0-core0.1.0`. The tag `0.1` follows
-the newest one.
+The image is tagged `<component>-core<core>`, for example `0.1.0-core0.1.0`. The tag `0.1` is
+the last one published, which a patch of an older release may be: name the whole tag to stay on one.
