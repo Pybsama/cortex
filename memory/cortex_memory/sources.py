@@ -7,7 +7,8 @@
 - Any other file is in the nearest git repository holding it, identified by its ``origin`` remote,
   normalised to ``host/path``.
 - A file in no repository, or in one without a remote, is in a local source, identified by its
-  absolute path: indexed on this machine, never pushed.
+  absolute path: indexed on this machine, never pushed. So are the files of the cascade that a
+  repository ignores — the developer's own —, in a local source at that repository's root.
 
 What a source holds does not depend on who reads it: the markdown of its cascade roots' layer
 folders and its context files — class ``cascade`` —, and the markdown of its docs roots — class
@@ -157,6 +158,12 @@ def local_source(folder: Path) -> Source:
     return Source(root, "local", root, f"local:{root}")
 
 
+def _repository(path: Path) -> Tuple[Optional[Path], Optional[str]]:
+    """The repository holding ``path``, and the name its remote gives it; ``None`` for each it lacks."""
+    repo = repository_root(path)
+    return repo, normalise_remote(origin(repo) or "") if repo else None
+
+
 def source_for(path: Path, environ: Mapping[str, str] = os.environ) -> Source:
     """The source a folder's files belong to, read locally."""
     version = spec_version_of(path, environ)
@@ -166,11 +173,9 @@ def source_for(path: Path, environ: Mapping[str, str] = os.environ) -> Source:
     version = _copied_version(path)
     if version is not None:
         return Source(f"cortex-spec@{version}", "spec", _posix(path), f"local:{_posix(path)}", version)
-    repo = repository_root(path)
-    if repo is None:
+    repo, name = _repository(path)
+    if repo is None or (path / SPEC_COPY).is_file():        # a copy of a checkout, which names no version
         return local_source(path)
-    remote = origin(repo)
-    name = normalise_remote(remote) if remote else None
     if name is None:
         return local_source(repo)
     return Source(name, "git", _posix(repo), f"local:{_posix(repo)}")
@@ -224,13 +229,27 @@ def _walk(root: Path, skip_repositories: bool) -> List[str]:
     return found
 
 
+#: The files of the cascade, at any depth, as git's pathspecs; and what tells a copy of the spec.
+_CASCADE = (*(f":(glob)**/{name}" for name in (*CONTEXT_FILES, SPEC_COPY)),
+            *(f":(glob)**/agents/**/*{suffix}" for suffix in MARKDOWN))
+
+
+def _ignored(root: Path) -> List[str]:
+    """The files of the cascade that the repository at ``root`` ignores, its dependency trees left out."""
+    listed = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *_CASCADE)
+    return [p for p in (listed or "").split("\0") if p and not _SKIPPED_DIRS.intersection(p.split("/"))]
+
+
 def working_tree(source: Source) -> Tree:
     """A source's files on disk: a repository's tracked and untracked files, ignored ones left out;
-    a local folder's files, its nested repositories left out; a spec's whole folder."""
+    a local folder's files, its nested repositories left out — at the root of a repository that has
+    a source of its own, those of the cascade it ignores —; a spec's whole folder."""
     root = Path(source.root)
     if source.kind == "git":
         listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         paths = [p for p in (listed or "").split("\0") if p and not p.endswith("/") and (root / p).is_file()]
+    elif source.kind == "local" and _repository(root)[1] is not None and not (root / SPEC_COPY).is_file():
+        paths = _ignored(root)
     else:
         paths = _walk(root, skip_repositories=source.kind == "local")
     return Tree(paths, lambda rel: (root / rel).read_bytes())
@@ -405,24 +424,37 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
 
     root = Path(project_root).resolve()
     roles: Dict[Source, List[Tuple[str, str]]] = {}
+    ignored: Dict[str, List[str]] = {}
 
     def add(source: Source, role: str, alias: str = "") -> None:
         found = roles.setdefault(source, [])
         if (role, alias) not in found:
             found.append((role, alias))
 
-    root_source = source_for(root, environ)
-    add(root_source, "developer" if root_source.kind == "local" else "team")
+    def add_folder(folder: Path, role: str, alias: str = "", own: str = "") -> None:
+        """A folder's source, and beside a repository's, the local one of what it ignores there."""
+        source = source_for(folder, environ)
+        add(source, own if own and source.kind == "local" else role, alias)
+        if source.kind != "git":
+            return
+        mine = local_source(Path(source.root))
+        if source.root not in ignored:
+            ignored[source.root] = working_tree(mine).paths
+        inside = Path(os.path.relpath(folder.resolve(), source.root)).as_posix()
+        if any(_under(path, inside) for path in ignored[source.root]):
+            add(mine, own or role, alias)
+
+    add_folder(root, "team", own="developer")
     spec = _spec_folder(root)
     if spec is not None:
         add(source_for(spec, environ), "spec")
     agents = loose_agents(str(root))
     team = root / (agents if isinstance(agents, str) and agents else "agents")
     if team.is_dir():
-        add(source_for(team, environ), "team")
+        add_folder(team, "team")
     for service in services(str(root), base_root=str(spec) if spec else None,
                             team_folder=str(team) if team.is_dir() else None):
-        add(source_for(Path(service), environ), "service", _alias(Path(service)))
+        add_folder(Path(service), "service", _alias(Path(service)))
     for folder in extra:
         add(source_for(Path(folder).resolve(), environ), "docs")
     return [ProjectSource(s, tuple(r)) for s, r in roles.items()]

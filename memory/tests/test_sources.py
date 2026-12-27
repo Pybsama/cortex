@@ -230,6 +230,29 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(source_for(root / "cortex", self.env).ref,
                                  f"local:{(root / 'cortex').resolve().as_posix()}", "its text is no other project's")
 
+    def test_the_files_a_repository_ignores_are_the_developer_s(self):
+        root = repo(Path(self.tmp.name) / "one", "git@github.com:org/ws.git", {
+            ".gitignore": "/project-*.md\n/agents/\n/cortex/\n/tools/\nsvc/project-context.md\nnode_modules/\nbuild/\n",
+            "project-overview.md": "# Mine", "project-context.md": "# Mine too", "agents/roles/r.md": "# Role",
+            "svc/project-overview.md": "<!-- @alias: api -->\n# API", "svc/project-context.md": "# My notes",
+            "web/project-overview.md": "# Web", "docs/a.md": "# A", "build/docs/b.md": "# Built",
+            "node_modules/x/agents/roles/dep.md": "# Theirs",
+            "cortex/.synced": '{"version": null}', "cortex/agents/roles/base.md": "# Base", "cortex/docs/w.md": "# Why"})
+        repo(root / "tools", "git@github.com:org/tools.git", {"agents/roles/t.md": "# A repository of its own"})
+        view = {p.source.id: (p.roles, dict(select(working_tree(p.source)).files))
+                for p in project_sources(root, environ=self.env)}
+        path = root.resolve().as_posix()
+        self.assertEqual(view, {
+            "github.com/org/ws": ((("team", ""), ("service", "api"), ("service", "web")), {
+                "svc/project-overview.md": "cascade", "web/project-overview.md": "cascade", "docs/a.md": "docs"}),
+            path: ((("developer", ""), ("team", ""), ("service", "api")), {
+                "project-overview.md": "cascade", "project-context.md": "cascade", "agents/roles/r.md": "cascade",
+                "svc/project-context.md": "cascade"}),
+            f"{path}/cortex": ((("spec", ""),), {"agents/roles/base.md": "cascade", "docs/w.md": "docs"}),
+        })
+        self.assertEqual({s.kind for s in (p.source for p in project_sources(root, environ=self.env))
+                          if s.id.startswith(path)}, {"local"}, "never pushed")
+
     def test_a_repository_without_remote_is_local(self):
         bare = repo(Path(self.tmp.name) / "noremote", None, {"a.md": "a"})
         self.assertEqual(source_for(bare, self.env).kind, "local")
