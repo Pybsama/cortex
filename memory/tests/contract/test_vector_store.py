@@ -171,6 +171,19 @@ class Contract:
         with self.assertRaises(VectorStoreError):
             self.store.delete("c")
 
+    def test_ids_and_a_filter_delete_what_both_name(self):
+        self.assertEqual(self.store.delete("c", ids=["a", "d"], where=Filter((Match("source", "s2"),))), 1)
+        self.assertEqual({pid for pid, _ in self.store.points("c")}, {"a", "b", "c", "e"})
+
+    def test_more_points_than_a_request_carries(self):
+        many = [Point(f"m{i:03}", (1.0,) + (0.0,) * (EMBEDDER.dimension - 1), None, {"source": "many", "i": i})
+                for i in range(600)]
+        self.store.upsert("c", many)
+        where = Filter((Match("source", "many"),))
+        self.assertEqual([payload["i"] for _, payload in self.store.points("c", where)], list(range(600)))
+        self.assertEqual(self.store.delete("c", where=where), 600)
+        self.assertEqual(self.store.count("c"), len(TEXTS))
+
     def test_points_lists_ids_and_payloads(self):
         listed = dict(self.store.points("c", Filter((Match("source", "s2"),))))
         self.assertEqual(sorted(listed), ["d", "e"])
@@ -224,6 +237,19 @@ class ReferenceSparseScoreTest(unittest.TestCase):
         self.assertAlmostEqual(scores["a"], 2.0 * idf(2) + 1.0 * idf(1))
         self.assertAlmostEqual(scores["b"], 1.0 * idf(2))
         self.assertIsNone(scores["c"])
+
+
+@unittest.skipUnless("qdrant-server" in dict(BACKENDS), "no qdrant server: CORTEX_MEMORY_TEST_QDRANT_URL names one")
+class ServerIndexesTest(unittest.TestCase):
+    def test_a_server_indexes_what_searches_filter_on(self):
+        store = _server()
+        store.ensure_collection("c", model_id="m", dimension=2, sparse=True)
+        schema = store.client.get_collection("c").payload_schema
+        self.assertEqual({field: found.data_type.value for field, found in schema.items()},
+                         dict.fromkeys(("kind", "source", "ref", "class"), "keyword"))
+        self.assertTrue(schema["source"].params.is_tenant)
+        store.drop_collection("c")
+        store.close()
 
 
 class QdrantSparseScore:

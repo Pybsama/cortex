@@ -1,5 +1,6 @@
 """The qdrant backend beside its contract: what it says of a server that fails (ADR-016 §3.5)."""
 
+import json
 import os
 import socket
 import sys
@@ -104,6 +105,45 @@ class ServerTest(unittest.TestCase):
                 with self.assertRaises(TimeoutError, msg="nothing knocked at the proxy"):
                     proxy.accept()
         self.assertEqual(_Server.seen, ["SECRET"])
+
+
+class _Recorder(_Server):
+    """Answers as a qdrant server that takes every change, and records it."""
+    changes = []
+
+    def do_PUT(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).changes.append((self.path.partition("?")[0], body))
+        self.answer(True if self.path.count("/") == 2 else {"operation_id": 0, "status": "completed"})
+
+    def do_GET(self):
+        self.answer({"exists": False})
+
+    def answer(self, result):
+        payload = json.dumps({"result": result, "status": "ok", "time": 0.0}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@unittest.skipIf(QdrantVectorStore is None, "qdrant-client is not installed")
+class RequestsTest(unittest.TestCase):
+    def test_a_new_collection_on_a_server_indexes_its_filters_and_takes_points_by_pages(self):
+        from cortex_core.vectors import Point
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        store = QdrantVectorStore(url=f"http://127.0.0.1:{server.server_address[1]}")
+        store.ensure_collection("c", model_id="m", dimension=1, sparse=False)
+        store.upsert("c", [Point(str(i), (1.0,), None, {}) for i in range(600)])
+        indexes = {body["field_name"]: body["field_schema"] for path, body in _Recorder.changes if path == "/collections/c/index"}
+        self.assertEqual(indexes, {"kind": "keyword", "ref": "keyword", "class": "keyword",
+                                   "source": {"type": "keyword", "is_tenant": True}})
+        pages = [len(body["points"]) for path, body in _Recorder.changes if path == "/collections/c/points"]
+        self.assertEqual(pages, [256, 256, 88])
 
 
 @unittest.skipIf(QdrantVectorStore is None, "qdrant-client is not installed")
