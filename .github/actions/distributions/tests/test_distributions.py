@@ -1,6 +1,7 @@
 """The distributions' versions (ADR-016 §3.10): what moves a version, what the gate refuses, what a
 publication plans, and the comparison of two wheels by their RECORD."""
 
+import hashlib
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -108,10 +110,9 @@ class PlanTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        for rel, text in {"core/pyproject.toml": CORE_TOML.format(v="0.2.0"),
-                          "memory/pyproject.toml": MEMORY_TOML.format(v="0.1.0")}.items():
-            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / rel).write_text(text)
+        self.repo = Repo(self.root)
+        self.repo.commit({"core/pyproject.toml": CORE_TOML.format(v="0.2.0"),
+                          "memory/pyproject.toml": MEMORY_TOML.format(v="0.1.0")})
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -141,6 +142,87 @@ class PlanTest(unittest.TestCase):
             self.assertEqual((chosen["index"], chosen["xodlabs-cortex-core"]["publish"]), (index, version), repr(tag))
 
 
+class PublicationTest(unittest.TestCase):
+    """The build job, step after step, against indexes that hold what is published to them."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Repo(Path(self.tmp.name) / "repo")
+        self.root = self.repo.root
+        self.indexes = {d.PYPI: {}, d.TESTPYPI: {}}           # {index: {(name, version): {file: bytes}}}
+        self.built = []
+
+    def release(self, tag, core, memory):
+        self.repo.commit({"core/pyproject.toml": CORE_TOML.format(v=core),
+                          "memory/pyproject.toml": MEMORY_TOML.format(v=memory), "tag": tag}, tag=tag)
+
+    def opener(self, url, timeout=0):
+        index, _, path = url.partition("/pypi/") if "/pypi/" in url else url.partition("/files/")
+        name, version, last = path.split("/")
+        files = self.indexes[index].get((name, version))
+        if files is None:
+            raise urllib.error.HTTPError(url, 404, "nf", {}, None)
+        if last != "json":
+            return io.BytesIO(files[last])
+        return io.BytesIO(json.dumps({"urls": [{"filename": f, "url": f"{index}/files/{name}/{version}/{f}"}
+                                               for f in files]}).encode())
+
+    def build(self, command, *, check, env):
+        text = (Path(command[-1]) / "pyproject.toml").read_text()
+        project = d.project(text)
+        name = f"{project['name'].replace('-', '_')}-{project['version']}-py3-none-any.whl"
+        (Path(command[command.index("--outdir") + 1]) / name).write_bytes(
+            wheel({"METADATA": text, "a.py": env["SOURCE_DATE_EPOCH"]}))
+        self.built.append(name)
+
+    def publish(self, tag, run=1, upload=None):
+        """What a publication of the tag uploads: all it keeps, or the first ``upload``, cut short."""
+        self.repo.git("checkout", "-q", "-f", tag)
+        self.built = []
+        chosen = d.plan(self.root, tag=tag, run=run,
+                        lookup=lambda name, version: d.held(name, version, opener=self.opener))
+        d.set_versions(self.root, chosen)
+        out = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        kept = d.wheels(self.root, chosen, out, run=self.build, opener=self.opener)[:upload]
+        for file in kept:
+            name, version = file.split("-")[:2]
+            held = self.indexes[chosen["index"]].setdefault((name.replace("_", "-"), version), {})
+            held[file] = (out / file).read_bytes()
+        self.repo.git("checkout", "-q", "-f", "main")
+        return sorted("-".join(file.split("-")[:2]) for file in kept)
+
+    def test_a_release_publishes_what_it_moves_and_builds_nothing_else(self):
+        self.release("1.11.0", core="0.1.0", memory="0.1.0")
+        self.assertEqual(self.publish("1.11.0"), ["xodlabs_cortex_core-0.1.0", "xodlabs_cortex_memory-0.1.0"])
+        self.release("1.12.0", core="0.1.0", memory="0.2.0")
+        self.assertEqual(self.publish("1.12.0"), ["xodlabs_cortex_memory-0.2.0"])
+        self.assertEqual(len(self.built), 1)
+
+    def test_a_candidate_publishes_what_it_moves_as_a_development_release(self):
+        self.release("1.11.0", core="0.1.0", memory="0.1.0")
+        self.publish("1.11.0")
+        self.release("1.12.0-rc.1", core="0.1.0", memory="0.2.0")
+        self.assertEqual(self.publish("1.12.0-rc.1", run=41), ["xodlabs_cortex_memory-0.2.0.dev41"])
+        self.assertEqual(self.publish("1.12.0-rc.1", run=41), [])                    # the same run, again
+        self.assertEqual({version for _, version in self.indexes[d.TESTPYPI]}, {"0.2.0.dev41"})
+        self.assertNotIn(("xodlabs-cortex-memory", "0.2.0"), self.indexes[d.PYPI])
+        self.indexes[d.PYPI]["xodlabs-cortex-memory", "0.2.0"] = {}                  # another line's release
+        self.assertEqual(self.publish("1.12.0-rc.1", run=42), [])
+
+    def test_a_publication_cut_short_ends_when_run_again(self):
+        self.release("1.11.0", core="0.1.0", memory="0.1.0")
+        self.publish("1.11.0")
+        self.release("1.12.0", core="0.2.0", memory="0.2.0")
+        self.assertEqual(self.publish("1.12.0", upload=1), ["xodlabs_cortex_core-0.2.0"])
+        self.assertEqual(self.publish("1.12.0"), ["xodlabs_cortex_memory-0.2.0"])
+        self.assertEqual(len(self.built), 2, "the one PyPI holds is built again, and compared")
+        self.indexes[d.PYPI]["xodlabs-cortex-core", "0.2.0"]["xodlabs_cortex_core-0.2.0-py3-none-any.whl"] = wheel(
+            {"METADATA": "another", "a.py": ""})
+        with self.assertRaisesRegex(SystemExit, "other contents"):
+            self.publish("1.12.0")
+
+
 class WorkflowTest(unittest.TestCase):
     """memory-publish.yml, read as text: the runner's Python has no YAML parser."""
 
@@ -154,6 +236,17 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("release.prerelease", self.text)
         self.assertIn("TAG: ${{ github.event.release.tag_name }}", self.step("Plan"))
         self.assertIn('plan --tag "$TAG" --run "$GITHUB_RUN_NUMBER"', self.step("Plan"))
+
+    def test_the_plan_is_read_from_the_release_s_history(self):
+        build = self.text.split("\n  build:\n")[1].split("\n  publish:\n")[0]
+        self.assertIn("fetch-depth: 0", build)
+        self.assertLess(build.index(" set-versions plan.json"), build.index(" wheels plan.json --out publish"))
+
+    def test_nothing_is_attested_or_published_without_a_wheel(self):
+        publish = self.text.split("\n  publish:\n")[1].split("\n  image:\n")[0].split("\n      - ")[2:]
+        self.assertEqual(len(publish), 3)
+        for step in publish:
+            self.assertTrue(step.startswith("if: needs.build.outputs.wheels != '0'"), step)
 
     def test_each_index_has_its_publication(self):
         steps = [s for s in self.text.split("\n      - ") if "pypa/gh-action-pypi-publish@" in s]
@@ -169,7 +262,7 @@ def wheel(files):
         rows = []
         for name, data in files.items():
             z.writestr(name, data)
-            rows.append(f"{name},sha256={hash(data)},{len(data)}")
+            rows.append(f"{name},sha256={hashlib.sha256(data.encode()).hexdigest()},{len(data)}")
         rows.append("x-0.1.0.dist-info/RECORD,,")
         z.writestr("x-0.1.0.dist-info/RECORD", "\n".join(rows))
     return buffer.getvalue()
@@ -188,7 +281,6 @@ class CompareTest(unittest.TestCase):
         def open_(url, timeout=0):
             if url.endswith("/json"):
                 if theirs is None:
-                    import urllib.error
                     raise urllib.error.HTTPError(url, 404, "nf", {}, None)
                 return io.BytesIO(json.dumps({"urls": [{"filename": self.path.name, "url": "file"}]}).encode())
             return io.BytesIO(theirs)

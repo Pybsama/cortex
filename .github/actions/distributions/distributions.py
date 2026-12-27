@@ -6,15 +6,16 @@
         the previous release of the line — the highest X.Y.Z tag reachable from REF — while its
         version is one PyPI already holds fails, naming the files and the version to move.
     distributions.py plan --tag TAG --run RUN
-        What the publication of a release's tag does with each distribution: publish a version PyPI
-        does not hold, or compare the one it holds. The tag alone says which index: X.Y.Z goes to
+        What the publication of a release's tag does with each distribution: build the one whose
+        version this release moves — PyPI does not hold it, or holds it since the previous release:
+        a run of this publication put it there —, and leave the others alone. The tag alone says which index: X.Y.Z goes to
         PyPI, any other is a candidate, for TestPyPI, where a version PyPI does not hold becomes
         X.Y.Z.devRUN, and a component whose core moves requires that core exactly.
     distributions.py set-versions PLAN.json
         Write the plan's versions into the pyproject.toml files, before building.
-    distributions.py compare WHEEL --index URL
-        A wheel against the one the index holds under its name and version, by their RECORD — the
-        paths and hashes inside —, never by their bytes.
+    distributions.py wheels PLAN.json --out FOLDER
+        Build the wheels of the plan, and keep in FOLDER those its index lacks. One it holds is
+        compared by its RECORD — the paths and hashes inside —, never by its bytes.
 
 Standard library only, as the release actions are.
 """
@@ -27,8 +28,10 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 import urllib.error
 import urllib.request
@@ -78,9 +81,10 @@ def version_at(root: Path, ref: str, dist: Distribution) -> Optional[str]:
     return project(text)["version"] if text else None
 
 
-def previous_release(root: Path, ref: str) -> Optional[str]:
-    """The highest X.Y.Z tag reachable from ``ref``: the previous release of its line."""
-    tags = [t for t in git(root, "tag", "--merged", ref).split() if RELEASE_TAG.fullmatch(t)]
+def previous_release(root: Path, ref: str, but: str = "") -> Optional[str]:
+    """The highest X.Y.Z tag reachable from ``ref``, ``but`` the one being published: the previous
+    release of its line."""
+    tags = [t for t in git(root, "tag", "--merged", ref).split() if RELEASE_TAG.fullmatch(t) and t != but]
     return max(tags, key=lambda t: tuple(int(p) for p in t.split("."))) if tags else None
 
 
@@ -123,13 +127,15 @@ def check(root: Path, base: str, head: str, lookup: Callable[[str, str], Optiona
 
 def plan(root: Path, *, tag: str, run: int = 0,
          lookup: Callable[[str, str], Optional[dict]] = held) -> Dict[str, dict]:
-    """Per distribution: its version, and whether it is published or held already."""
+    """Per distribution: its version, whether PyPI lacks it, and whether it is built."""
+    since = previous_release(root, "HEAD", but=tag)
     dev = None if RELEASE_TAG.fullmatch(tag) else run
     result: Dict[str, dict] = {}
     for dist in DISTRIBUTIONS:
         version = project((root / dist.pyproject).read_text(encoding="utf-8"))["version"]
         moved = lookup(dist.name, version) is None
-        result[dist.name] = {"pyproject": dist.pyproject, "version": version, "moved": moved,
+        again = dev is None and since is not None and version_at(root, since, dist) != version
+        result[dist.name] = {"pyproject": dist.pyproject, "version": version, "moved": moved, "build": moved or again,
                              "publish": f"{version}.dev{dev}" if (dev is not None and moved) else version}
     core = result[CORE.name]
     result[MEMORY.name]["core_pin"] = f"=={core['publish']}" if (dev is not None and core["moved"]) else ""
@@ -177,6 +183,38 @@ def compare(wheel: Path, index: str = PYPI, opener=urllib.request.urlopen) -> st
     return "same"
 
 
+def wheels(root: Path, chosen: Dict[str, dict], out: Path, *, run=subprocess.run,
+           opener=urllib.request.urlopen) -> List[str]:
+    """Build what the plan builds, and keep in ``out`` what its index lacks; returns their names."""
+    out.mkdir(parents=True, exist_ok=True)
+    # Reproducible: the tag's commit time, so that a wheel built again is compared by its RECORD.
+    env = dict(os.environ, SOURCE_DATE_EPOCH=git(root, "log", "-1", "--format=%ct").strip())
+    kept = []
+    for dist in DISTRIBUTIONS:
+        entry = chosen[dist.name]
+        if not entry["build"]:
+            print(f"{dist.name} {entry['version']}: not moved by this release, left alone")
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            run([sys.executable, "-m", "build", "--wheel", "--outdir", folder, str((root / dist.pyproject).parent)],
+                check=True, env=env)
+            wheel, = Path(folder).glob("*.whl")
+            state = compare(wheel, chosen["index"], opener)
+            print(f"{wheel.name}: {state} on {chosen['index']}")
+            if state == "absent":
+                shutil.copy(wheel, out)
+                kept.append(wheel.name)
+    return kept
+
+
+def output(**values: object) -> None:
+    """A step's outputs, when a workflow runs this."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.writelines(f"{name.replace('_', '-')}={value}\n" for name, value in values.items())
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path.cwd())
@@ -190,9 +228,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--output", type=Path)
     s = sub.add_parser("set-versions")
     s.add_argument("plan", type=Path)
-    m = sub.add_parser("compare")
-    m.add_argument("wheel", type=Path)
-    m.add_argument("--index", default=PYPI)
+    w = sub.add_parser("wheels")
+    w.add_argument("plan", type=Path)
+    w.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
     if args.command == "check":
@@ -208,19 +246,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(text)
         if args.output:
             args.output.write_text(text, encoding="utf-8")
-        out = os.environ.get("GITHUB_OUTPUT")
-        if out:
-            with open(out, "a", encoding="utf-8") as handle:
-                handle.write(f"core-moved={str(chosen[CORE.name]['moved']).lower()}\n")
-                handle.write(f"memory-moved={str(chosen[MEMORY.name]['moved']).lower()}\n")
-                handle.write(f"image-tag={chosen['image_tag']}\n")
-                handle.write(f"image-line={chosen['image_line']}\n")
-                handle.write(f"index={chosen['index']}\n")
+        output(index=chosen["index"], image_tag=chosen["image_tag"], image_line=chosen["image_line"])
         return 0
     if args.command == "set-versions":
         set_versions(args.root, json.loads(args.plan.read_text(encoding="utf-8")))
         return 0
-    print(compare(args.wheel, args.index))
+    output(wheels=len(wheels(args.root, json.loads(args.plan.read_text(encoding="utf-8")), args.out)))
     return 0
 
 

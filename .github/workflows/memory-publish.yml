@@ -7,10 +7,11 @@ name: memory publish
 # The tag says which: X.Y.Z is a release, any other a pre-release, whatever the release's own box
 # says — a box left unticked must not burn a version on PyPI, which never takes one twice.
 #
-# - A release publishes to PyPI each distribution whose version PyPI does not hold yet; one it
-#   holds is built again and compared by its RECORD — the paths and hashes inside —, and a version
-#   held with other contents fails the run. The image is pushed when the component's version or the
-#   core's moved, under `<component>-core<core>`, never twice, and the component's `X.Y` moves to it.
+# - A release publishes to PyPI each distribution whose version it moves; one PyPI holds already,
+#   from a run cut short, is built again and compared by its RECORD — the paths and hashes inside —,
+#   and a version held with other contents fails the run. The others are left alone. The image is
+#   pushed when the component's version or the core's moved, under `<component>-core<core>`, never
+#   twice, and the component's `X.Y` moves to it.
 # - A pre-release publishes to TestPyPI only, each moved distribution as a development release of
 #   its version numbered by this run — `0.2.0.dev41` —, a component whose core moves requiring that
 #   core exactly. The image is pushed under the candidate's tag alone.
@@ -67,14 +68,14 @@ jobs:
     permissions:
       contents: read
     outputs:
-      core-moved: ${{ steps.plan.outputs.core-moved }}
-      memory-moved: ${{ steps.plan.outputs.memory-moved }}
+      wheels: ${{ steps.wheels.outputs.wheels }}
       image-tag: ${{ steps.plan.outputs.image-tag }}
       image-line: ${{ steps.plan.outputs.image-line }}
       index: ${{ steps.plan.outputs.index }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0               # the previous release's versions
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -84,28 +85,13 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          python3 .github/actions/distributions/distributions.py plan --tag "$TAG" --run "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP/plan.json"
-          python3 .github/actions/distributions/distributions.py set-versions "$RUNNER_TEMP/plan.json"
-          cp "$RUNNER_TEMP/plan.json" plan.json
-      # Reproducible: the tag's commit time, so that a wheel built again is compared by its RECORD.
-      - name: Build both wheels
+          python3 .github/actions/distributions/distributions.py plan --tag "$TAG" --run "$GITHUB_RUN_NUMBER" --output plan.json
+          python3 .github/actions/distributions/distributions.py set-versions plan.json
+      - name: Build the wheels to publish
+        id: wheels
         run: |
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           python3 -m pip install --disable-pip-version-check build==1.6.1
-          python3 -m build --wheel --outdir dist/core core
-          python3 -m build --wheel --outdir dist/memory memory
-          ls -l dist/*
-      - name: What the index holds already
-        env:
-          INDEX: ${{ steps.plan.outputs.index }}
-        run: |
-          mkdir -p publish
-          for wheel in dist/core/*.whl dist/memory/*.whl; do
-            state=$(python3 .github/actions/distributions/distributions.py compare "$wheel" --index "$INDEX")
-            echo "$(basename "$wheel"): $state"
-            [ "$state" = "absent" ] && cp "$wheel" publish/
-          done
-          ls -l publish
+          python3 .github/actions/distributions/distributions.py wheels plan.json --out publish
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: wheels
@@ -128,21 +114,15 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: wheels
-      - name: Anything to publish
-        id: any
-        run: |
-          count=$(find publish -name '*.whl' | wc -l)
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-          echo "$count wheels to publish"
-      - if: steps.any.outputs.count != '0'
+      - if: needs.build.outputs.wheels != '0'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: publish/*.whl
-      - if: steps.any.outputs.count != '0' && needs.build.outputs.index == 'https://pypi.org'
+      - if: needs.build.outputs.wheels != '0' && needs.build.outputs.index == 'https://pypi.org'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: publish/
-      - if: steps.any.outputs.count != '0' && needs.build.outputs.index == 'https://test.pypi.org'
+      - if: needs.build.outputs.wheels != '0' && needs.build.outputs.index == 'https://test.pypi.org'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: publish/
