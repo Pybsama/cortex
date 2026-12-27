@@ -22,11 +22,20 @@ def run(settings: Settings, cwd: Path) -> int:
     from .push import narrow, resolve, wire
 
     _, items = resolve(cwd, settings.sources)
-    client = connect(settings)               # joins the service, or starts it, now: not at the first call
+    held = [connect(settings)]               # joins the service, or starts it, now: not at the first call
+
+    def request(path: str, body: Dict[str, Any], timeout: float) -> Any:
+        try:
+            return held[0].request("POST", path, body, timeout=timeout)
+        except ClientError as error:
+            if error.status or settings.url:
+                raise
+        held[0] = connect(settings)          # the service stopped, idle or asked to: an IDE outlives it
+        return held[0].request("POST", path, body, timeout=timeout)
 
     async def ask(path: str, body: Dict[str, Any], timeout: float) -> Any:
         try:
-            return await anyio.to_thread.run_sync(lambda: client.request("POST", path, body, timeout=timeout))
+            return await anyio.to_thread.run_sync(lambda: request(path, body, timeout))
         except ClientError as error:
             raise ToolError(str(error)) from None
 

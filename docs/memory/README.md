@@ -31,6 +31,7 @@ first time. After that, only what changed is embedded again.
 | `cortex-memory search QUERY [--limit N] [--layer L] [--service ALIAS] [--class C] [--json]` | searches the project's sources; `--layer` is `spec`, `team`, `service`, `developer` or `docs` |
 | `cortex-memory status [--json]` | lists the service, the size on disk, collections, the model, and per source its points per class, its last indexing and how many layer files it skipped |
 | `cortex-memory serve [--host H] [--port P]` | runs the service in the foreground, as the image does |
+| `cortex-memory stop` | stops the local service, as after a change of model; the next command starts it again |
 | `cortex-memory mcp` | serves the agent's tools over stdio, for an IDE you configure by hand |
 | `cortex-memory bench …` | runs [the bench](bench.md) |
 
@@ -110,13 +111,25 @@ The local models, each with its maker:
 | `ibm-granite/granite-embedding-97m-multilingual-r2` | IBM | 0.4 GB | the default: fast, small |
 | `hotchpotch/bekko-embedding-v1-a8m` | hotchpotch, an individual | 0.2 GB | speed: about three and a half times faster to index, with recall the bench cannot tell from granite's |
 | `MongoDB/voyage-4-nano` | MongoDB (Voyage AI) | 1.4 GB | questions in one language on text in another; about four times slower to index, and 6 GB of memory. Its ONNX files are a community conversion |
-| `intfloat/multilingual-e5-large` | Microsoft | 2.2 GB | the first bench's choice; about eight times slower to index |
+| `intfloat/multilingual-e5-large` | Microsoft | 2.2 GB | the first bench's choice; four to eight times slower to index |
 | `sentence-transformers/paraphrase-multilingual-mpnet-base-v2`, `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Sentence Transformers | 1.0 and 0.2 GB | comparison only |
 | `minishlab/potion-multilingual-128M` | Minish Lab | 0.5 GB | a first index in seconds, with lower recall |
 
-The first three are pinned to one commit of their repository. Each model, at each window, has its own
-collection: after a change, run `cortex-memory index` again. A local service that is already running
-keeps the settings it started with, until it stops.
+The first three are pinned to one commit of their repository.
+
+**To change model**, name it, then stop the service and index:
+
+```bash
+export CORTEX_MEMORY_EMBEDDER_MODEL=hotchpotch/bekko-embedding-v1-a8m
+cortex-memory stop
+cortex-memory index
+```
+
+- **Set the variable where every command reads it**, your IDE included: the service takes the settings
+  of the command that starts it. A command whose settings differ from the running service's says so.
+- **Going back is quick.** Each model, at each window, has its own collection, and the previous one is
+  kept: `cortex-memory index` then embeds only what changed since. Once your choice is made,
+  `cortex-memory index --drop-stale` removes the others.
 
 ### An external embedder
 
@@ -141,7 +154,8 @@ and loading a model takes seconds, which the service pays once.
 - **Starting.** Every command except `serve` joins the service through the data folder's
   `service.json`, and starts it when none answers. A lock on `service.lock` makes sure that, of
   several commands started at once, only one starts it and the others join it.
-- **Stopping.** The service stops after 30 minutes without a request.
+- **Stopping.** The service stops after 30 minutes without a request, or on `cortex-memory stop`. An
+  IDE's relay starts it again at its next call.
 - **Freshness.** Before a search, it re-reads what changed in the checkouts it is asked about, at
   most once every 30 seconds.
 - **Access.**

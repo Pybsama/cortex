@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence
 
 from .sources import cortex_home
 from .transport import address, header_secret
@@ -183,6 +183,12 @@ def client_embedder_settings(settings: Settings) -> Sequence[str]:
     """The embedder settings a client of a server sets: refused, since the server's model is the one."""
     names = {attr: env for attr, env, _, _ in SETTINGS}
     return [names[a] for a in EMBEDDER_SETTINGS if a in settings.explicit]
+
+
+def model_settings(settings: Settings) -> Dict[str, str]:
+    """What decides a service's vectors: the service records it, and a later command compares its own."""
+    return {attr: str(getattr(settings, attr) or "") for attr in EMBEDDER_SETTINGS
+            if attr not in ("embedder_timeout", "embedder_key_env")}
 
 
 def with_home(settings: Settings, home: Path) -> Settings:

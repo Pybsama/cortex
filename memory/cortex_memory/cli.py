@@ -4,6 +4,7 @@
     cortex-memory search QUERY [--limit N] [--layer …] [--service …] [--class …] [--json]
     cortex-memory status [--json]
     cortex-memory serve [--host H] [--port P]
+    cortex-memory stop
     cortex-memory mcp
     cortex-memory bench …
 
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import __version__
-from .client import ClientError, connect
+from .client import ClientError, connect, stop
 from .engine import report_lines
 from .settings import SETTINGS, SettingsError, client_embedder_settings, load
 from .sources import SourceError
@@ -62,6 +63,7 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int)
 
+    sub.add_parser("stop", help="stop the local service, as after a change of model; the next command starts it")
     sub.add_parser("mcp", help="the agent's tools over stdio, relayed to the service")
     sub.add_parser("bench", help="the bench (§3.9); its own arguments follow", add_help=False)
     return parser
@@ -88,6 +90,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.command == "mcp":
             from .relay import run
             return run(settings, Path.cwd())
+        if args.command == "stop":
+            if settings.url:
+                print("cortex-memory: CORTEX_MEMORY_URL names a server, which this command does not stop",
+                      file=sys.stderr)
+                return 2
+            echo("the local service stopped" if stop(settings) else "no local service runs")
+            return 0
         if settings.url:
             refused = client_embedder_settings(settings)
             if refused:
