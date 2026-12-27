@@ -15,13 +15,14 @@ reader sees.
 from __future__ import annotations
 
 import json
+import urllib.parse
 import uuid
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from cortex_core.vectors import (RRF_K, CollectionInfo, Filter, Hit, Point, Query, VectorStoreError,
                                  cosine, list_depth)
 
-from .transport import header_secret
+from .transport import header_secret, here, reason
 
 DENSE = "dense"
 SPARSE = "sparse"
@@ -51,6 +52,37 @@ def qdrant_id(pid: str) -> Tuple[str, bool]:
         return str(uuid.uuid5(_NAMESPACE, pid)), True
 
 
+class _Client:
+    """A qdrant client whose every failure is a ``VectorStoreError`` (§3.1), naming where and why. Of
+    a server's, only what it answered and the system's words: the client's own may quote the key."""
+
+    def __init__(self, make, *, folder: str = "", url: str = "", key: str = ""):
+        host = urllib.parse.urlsplit(url).netloc.rpartition("@")[2]
+        self._where = f"the qdrant server {host}" if url else f"qdrant's folder {folder}" if folder else "qdrant"
+        self._server, self._key = bool(url), key
+        self._client = self._call("opening it", make)
+
+    def _call(self, what: str, work, *args, **kwargs):
+        try:
+            return work(*args, **kwargs)
+        except Exception as error:
+            raise VectorStoreError(f"{self._where}: {what} failed — {self._why(error)}") from None
+
+    def _why(self, error: Exception) -> str:
+        if not self._server:
+            return str(error) or type(error).__name__
+        status = getattr(error, "status_code", None)
+        if status is None:
+            return reason(error)
+        said = " ".join(error.content.decode("utf-8", "replace").split())
+        said = said.replace(self._key, "…") if self._key else said
+        return f"it answered {status}" + (f": {said[:200]}" if said else "")
+
+    def __getattr__(self, name):
+        found = getattr(self._client, name)
+        return (lambda *args, **kwargs: self._call(name, found, *args, **kwargs)) if callable(found) else found
+
+
 class QdrantVectorStore:
     """A ``VectorStore`` over qdrant: ``path=`` embedded, ``url=`` a server, neither for memory."""
 
@@ -68,11 +100,14 @@ class QdrantVectorStore:
                     api_key = header_secret(api_key or "", "the qdrant server's key") or None
                 except ValueError as error:
                     raise VectorStoreError(str(error)) from None
-                client = QdrantClient(url=url, api_key=api_key)
+                # On this machine, no proxy: httpx takes the environment's, whose certificates are kept, and the
+                # version check does in a request of its own.
+                direct = {"mounts": {"http://": None, "https://": None}, "check_compatibility": False} if here(url) else {}
+                client = _Client(lambda: QdrantClient(url=url, api_key=api_key, **direct), url=url, key=api_key or "")
             elif path:
-                client = QdrantClient(path=path)
+                client = _Client(lambda: QdrantClient(path=path), folder=path)
             else:
-                client = QdrantClient(":memory:")
+                client = _Client(lambda: QdrantClient(":memory:"))
         self.client = client
         self.server = bool(url)
         self.capabilities = frozenset({"hybrid", "payload_index", "server"} if self.server else {"hybrid"})

@@ -11,6 +11,7 @@ points never share a collection.
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -242,7 +243,7 @@ class OpenAICompatibleEmbedder:
         except urllib.error.HTTPError as error:
             check = "give the URL it redirects to" if 300 <= error.code < 400 else "check the model's name and the key"
             raise EmbedderError(f"{self._endpoint} answered {error.code}: {check}") from None
-        except (urllib.error.URLError, OSError, ValueError) as error:
+        except (OSError, http.client.HTTPException, ValueError) as error:      # URLError is an OSError
             raise EmbedderError(f"{self._endpoint} could not be read ({reason(error)}): check its URL") from None
         try:
             data = sorted(answer["data"], key=lambda item: item["index"])

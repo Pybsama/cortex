@@ -33,9 +33,13 @@ def address(url: str, name: str) -> str:
 def reason(error: BaseException) -> str:
     """Why a request failed: the system's words, or the error's type. Never a library's message,
     which may quote a header or a URL."""
-    cause = getattr(error, "reason", None)
-    cause = cause if isinstance(cause, BaseException) else error
-    return cause.strerror if isinstance(cause, OSError) and cause.strerror else type(cause).__name__
+    cause = error
+    while cause is not None:
+        if isinstance(cause, OSError) and (cause.strerror or isinstance(cause, TimeoutError)):
+            return cause.strerror or "timed out"
+        inner = getattr(cause, "reason", None) or getattr(cause, "source", None)      # urllib's, qdrant's
+        cause = inner if isinstance(inner, BaseException) else cause.__cause__ or cause.__context__
+    return type(error).__name__
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

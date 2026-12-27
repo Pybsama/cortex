@@ -47,6 +47,17 @@ class _Endpoint(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
+        if body["model"] == "garbage":
+            self.wfile.write(b"no status line\r\n\r\n")
+            self.close_connection = True
+            return
+        if body["model"] == "cut":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"{")
+            self.close_connection = True
+            return
         if body["model"] == "moved":
             self.send_response(302)
             self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/elsewhere")
@@ -119,6 +130,11 @@ class OpenAICompatibleTest(unittest.TestCase):
             self.make(model="missing").embed_query("x")
         with self.assertRaises(EmbedderError):
             OpenAICompatibleEmbedder("ftp://host", "m")
+
+    def test_an_answer_that_is_no_http_is_an_embedder_error(self):
+        for model in ("garbage", "cut"):
+            with self.subTest(model=model), self.assertRaises(EmbedderError):
+                self.make(model=model).embed_query("x")
 
     def test_a_redirect_is_not_followed(self):
         with self.assertRaises(EmbedderError) as refused:
