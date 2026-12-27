@@ -1,14 +1,18 @@
 """The bench of ADR-016 §3.9: its corpus, its metrics, its baselines, and the gold set's rules."""
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from cortex_memory.bench import answers                                         # noqa: E402
+from cortex_memory.bench import __main__ as command, answers, metrics            # noqa: E402
 from cortex_memory.bench.corpus import load_corpus, split_sections               # noqa: E402
 from cortex_memory.bench.gold import Question, check_gold, load_gold            # noqa: E402
 from cortex_memory.bench.metrics import (paired_bootstrap, power, recall_at,    # noqa: E402
@@ -70,6 +74,32 @@ class MetricsTest(unittest.TestCase):
         self.assertGreater(large, 0.8)
 
 
+    def test_a_bucket_s_size_is_the_smallest_whose_power_reaches_the_target(self):
+        reached = {25: 0.5, 30: 0.79, 35: 0.8, 40: 0.9}
+        with mock.patch.object(metrics, "power", side_effect=lambda n, *a, **k: reached[n]):
+            self.assertEqual(metrics.size_for(0.5, 0.2), (35, 0.8))
+            self.assertEqual(metrics.size_for(0.5, 0.2, floor=30, step=10), (40, 0.9))
+            self.assertEqual(metrics.size_for(0.5, 0.2, ceiling=30), (30, 0.79), "the ceiling's, when none reaches it")
+
+    def test_each_test_of_the_gate_is_sized_on_its_bucket(self):
+        questions = [Question(f"{b}{n}", b, f"{b}{n}", f"{b}{n}'", (("f", (), 0),), "x")
+                     for b in ("fr-fr", "en-en", "fr-en", "identifiers") for n in range(4)]
+        recall = {"fr-en": 0.0, "identifiers": 0.5, "fr-fr": 1.0, "en-en": 0.8}
+        found = measure("bm25", lambda query, k: [], questions)
+        found.recall10.update({q.id: recall[q.bucket] for q in questions})
+        asked = []
+
+        def size_for(p, delta, **kwargs):
+            asked.append((round(p, 3), delta, kwargs))
+            return 51, 0.9
+        with mock.patch.object(command, "size_for", side_effect=size_for):
+            rows = command.sizes({"bm25": found}, questions)
+        self.assertEqual(asked, [(0.0, 0.2, {"margin": 0.0, "target": 0.8}), (0.5, 0.2, {"margin": 0.0, "target": 0.8}),
+                                 (0.9, 0.0, {"margin": -0.15, "target": 0.8, "floor": 50, "step": 10})])
+        self.assertEqual([(r["bucket"], r["n"], r.get("per_bucket")) for r in rows],
+                         [("fr-en", 51, None), ("identifiers", 51, None), ("fr-fr, en-en", 51, 26)])
+
+
 class RetrieversTest(unittest.TestCase):
     def setUp(self):
         self.sections = split_sections("docs/postgresql.md", "# Postgres\nthe database of record\n") + \
@@ -111,6 +141,52 @@ class GoldTest(unittest.TestCase):
         self.assertTrue(any("q1:" in e and "French rewrite" in e for e in errors))
         self.assertTrue(any("q2:" in e and "no section docs/b.md" in e for e in errors))
         self.assertFalse(any(e.startswith("q3:") for e in errors))
+
+    EN, FR, FREE = ("docs/a.md", ("A",), 0), ("memory/bench/corpus/fr/a.md", ("A",), 0), ("docs/b.md", ("B",), 0)
+
+    def valid(self):
+        """A gold set at its floors, and the sections it names: docs/a.md has a French rewrite."""
+        sections = split_sections("docs/a.md", "# A\ntext\n") + split_sections("docs/b.md", "# B\ntext\n") + \
+            split_sections(self.FR[0], "<!-- rewrite-of: docs/a.md -->\nintro\n# A\nrewritten\n")
+        gold = {"fr-fr": self.FR, "en-en": self.EN, "fr-en": self.FREE, "identifiers": self.EN}
+        return sections, [Question(f"{b}-{n}", b, f"{b} {n}?", f"{b} {n}, then?", (key,), "x")
+                          for b, key in gold.items() for n in range(25)]
+
+    def test_each_rule_refuses_what_breaks_it(self):
+        sections, questions = self.valid()
+        self.assertEqual(check_gold(questions, sections), [])
+        by_id = {q.id: q for q in questions}
+        cases = [
+            ("en-en-1", {"id": "en-en-0"}, "the id is used twice"),
+            ("en-en-1", {"paraphrase": " "}, "a wording is empty"),
+            ("en-en-1", {"question": "en-en 0?"}, "the wording 'en-en 0?' is used twice"),
+            ("en-en-1", {"paraphrase": "en-en 1?"}, "the wording 'en-en 1?' is used twice"),
+            ("en-en-1", {"gold": ()}, "no gold section"),
+            ("en-en-1", {"answer": " "}, "no reference answer"),
+            ("en-en-1", {"gold": (("docs/a.md", ("A",), 1),)}, "no section docs/a.md A #1"),
+            ("en-en-1", {"gold": (self.FR,)}, "a question on English text names the French corpus"),
+            ("fr-en-1", {"gold": (self.FR,)}, "a question on English text names the French corpus"),
+            ("fr-en-1", {"gold": (self.EN,)}, "docs/a.md has a French rewrite: no cross-language answer there"),
+            ("fr-fr-1", {"gold": (self.EN,)}, "a French question on French text names English text"),
+        ]
+        for qid, change, message in cases:
+            with self.subTest(message=message, qid=qid):
+                broken = replace(by_id[qid], **change)
+                self.assertEqual(check_gold([broken if q.id == qid else q for q in questions], sections),
+                                 [f"{broken.id}: {message}"])
+        extra = Question("x", "none", "x?", "x, then?", (self.EN,), "")
+        self.assertEqual(check_gold([*questions, extra], sections), ["x: a question with no answer names gold sections"])
+        self.assertEqual(check_gold([*questions, replace(extra, bucket="de-de")], sections), ["x: unknown bucket 'de-de'"])
+        self.assertEqual(check_gold(questions[1:], sections), [
+            "99 questions with an answer, fewer than 100", "bucket fr-fr: 24 questions, fewer than 25"])
+
+    def test_check_exits_1_on_an_error(self):
+        sections, questions = self.valid()
+        for given, code in ((questions, 0), (questions[1:], 1)):
+            with self.subTest(code=code), mock.patch.object(command, "_load", return_value=(sections, given)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(command.main(["check"]), code)
+                self.assertEqual("fewer than 25" in errors.getvalue(), bool(code))
 
     def test_load_reads_the_key(self):
         with tempfile.TemporaryDirectory() as tmp:
