@@ -102,6 +102,7 @@ class Client:
                 message = json.loads(error.read().decode("utf-8")).get("error", error.reason)
             except (ValueError, AttributeError, OSError, http.client.HTTPException):     # a page, or half an answer
                 message = str(error.reason)
+            message = str(message).replace(token, "…") if token else message      # a server may quote the header
             if 300 <= error.code < 400:
                 message = f"{self.base} answered {error.code}: give CORTEX_MEMORY_URL the address it redirects to"
             raise ClientError(error.code, message) from None

@@ -123,6 +123,9 @@ class RequestTest(ServerCase):
         with self.assertRaises(ClientError) as failed:
             Client(half.url, "secret").request("GET", "/v1/status")
         self.assertEqual(failed.exception.status, 502)
+        quoting = self.server(status=404, body=b'{"error": "no route for Bearer secret"}')
+        with self.assertRaisesRegex(ClientError, "^no route for Bearer …$"):
+            Client(quoting.url, "secret").request("GET", "/v1/status")
 
 
 if __name__ == "__main__":

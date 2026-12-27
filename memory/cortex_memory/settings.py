@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import List, Mapping, Optional, Sequence
 
 from .sources import cortex_home
+from .transport import address, header_secret
 
 DEFAULT_MODEL = "intfloat/multilingual-e5-large"
 DEFAULT_WINDOW = 512
@@ -92,9 +93,21 @@ def secret(environ: Mapping[str, str], name: str) -> str:
             value = Path(path).read_text(encoding="utf-8").strip()
         except OSError as error:
             raise SettingsError(f"{name}_FILE names {path}, which cannot be read: {error.strerror}") from None
+        except UnicodeDecodeError:
+            raise SettingsError(f"{name}_FILE names {path}, which holds no text") from None
         if not value:
             raise SettingsError(f"{name}_FILE names {path}, which is empty")
-    return value.strip()
+    try:
+        return header_secret(value, f"{path}, which {name}_FILE names," if path else name)
+    except ValueError as error:
+        raise SettingsError(str(error)) from None
+
+
+def _address(raw: Mapping[str, object], attr: str, env: str) -> str:
+    try:
+        return address(str(raw[attr]), env) if raw.get(attr) else ""
+    except ValueError as error:
+        raise SettingsError(f"{error}: a key has its own variable") from None
 
 
 def _paths(value: str) -> List[str]:
@@ -135,15 +148,15 @@ def load(environ: Mapping[str, str] = os.environ, flags: Optional[Mapping[str, o
     sparse = str(raw.get("sparse", DEFAULT_SPARSE))
     if sparse not in SPARSE_CHOICES:
         raise SettingsError(f"CORTEX_MEMORY_SPARSE is bm25-fr, bm25-en or off, not {sparse!r}")
-    url = str(raw.get("url", "")).rstrip("/")
+    url = _address(raw, "url", "CORTEX_MEMORY_URL")
     if url and not url.startswith(("http://", "https://")):
         raise SettingsError(f"CORTEX_MEMORY_URL is http(s)://host[:port], not {url!r}")
     return Settings(
         home=home, docs=listed("docs"), sources=listed("sources") or [], ref=str(raw.get("ref", "")),
-        url=url, embedder=embedder, embedder_url=str(raw.get("embedder_url", "")),
+        url=url, embedder=embedder, embedder_url=_address(raw, "embedder_url", "CORTEX_MEMORY_EMBEDDER_URL"),
         embedder_model=str(raw.get("embedder_model", "")), embedder_window=window,
         embedder_key_env=str(raw.get("embedder_key_env", "")), sparse=sparse,
-        models=models, qdrant_url=str(raw.get("qdrant_url", "")),
+        models=models, qdrant_url=_address(raw, "qdrant_url", "CORTEX_MEMORY_QDRANT_URL"),
         qdrant_key_env=str(raw.get("qdrant_key_env", "")),
         token=secret(environ, "CORTEX_MEMORY_TOKEN"), index_token=secret(environ, "CORTEX_MEMORY_INDEX_TOKEN"),
         testing=testing, explicit=explicit,
