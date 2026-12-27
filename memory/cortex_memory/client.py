@@ -216,7 +216,9 @@ def local(settings: Settings) -> Client:
         deadline = time.time() + START_TIMEOUT
         while time.time() < deadline:
             record = _record(settings)
-            if record and record.get("pid") == child.pid:
+            # Under the lock, a new record is the new service's. Its process id says nothing: in a
+            # virtual environment of Windows, python.exe starts the interpreter as another process.
+            if record:
                 with contextlib.suppress(ClientError):              # there, but slow: asked again
                     client = _answers(record)
                 if client is not None:

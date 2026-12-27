@@ -147,6 +147,7 @@ jobs:
         include:
           - { label: "Ubuntu", os: ubuntu-latest }
           - { label: "macOS", os: macos-latest }
+          - { label: "Windows, started from a venv", os: windows-latest }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -155,10 +156,27 @@ jobs:
       - name: Install the service's dependencies
         run: python -m pip install --disable-pip-version-check "qdrant-client==1.20.0" "mcp==2.3.0" "uvicorn==0.55.0" "starlette==1.10.0"
       - name: Run the service's suite
+        if: runner.os != 'Windows'
         working-directory: memory
         env:
           PYTHONPATH: tests
         run: python -m unittest tests.test_service tests.test_server tests.test_project -v
+      # A virtual environment's python.exe starts the interpreter as another process: what a command
+      # knows of the service it started is not the service's process id.
+      - name: Start the service from a virtual environment, and join it
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}\memory;${{ github.workspace }}\core
+          CORTEX_MEMORY_HOME: ${{ runner.temp }}\memory-home
+          CORTEX_MEMORY_TESTING: "1"
+          CORTEX_MEMORY_EMBEDDER: testing
+        run: |
+          python -m venv --system-site-packages venv
+          venv/Scripts/python -m cortex_memory index
+          venv/Scripts/python -m cortex_memory status --json > first.json
+          venv/Scripts/python -m cortex_memory status --json > second.json
+          python -c 'import json; a, b = (json.load(open(f))["instance"] for f in ("first.json", "second.json")); assert a == b, (a, b)'
 
   # Both wheels built and installed from the files alone, every other dependency from PyPI — what a
   # candidate's `uvx --find-links` does —, then the command run: an index and a search of this

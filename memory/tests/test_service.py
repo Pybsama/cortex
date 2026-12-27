@@ -12,10 +12,12 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 from support import (ROOT, alive, command, environ, free_port, request, requires_service, stop, wait_until,  # noqa: F401
                      write)
 
+from cortex_memory import client
 from cortex_memory.settings import load
 
 TOOLS_LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -106,6 +108,16 @@ if "serve" in sys.orig_argv:
                 finally:
                     self.env = env
                     stop(int((self.record() or {}).get("pid", 0)))
+
+    @unittest.skipIf(os.name == "nt", "a shell script stands for the launcher")
+    def test_a_python_that_launches_another_process_starts_the_service(self):
+        launcher = self.home.parent / "python"                 # as python.exe is in a Windows venv
+        launcher.write_text(f'#!/bin/sh\n"{sys.executable}" "$@" &\nwait\n')
+        launcher.chmod(0o755)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "executable", str(launcher)), \
+                mock.patch.object(client, "START_TIMEOUT", 20.0):
+            joined = client.local(load())
+        self.assertEqual(joined.token, self.record()["token"])
 
     def test_a_relative_folder_is_the_command_s(self):
         self.env.update(CORTEX_MEMORY_HOME="../home", CORTEX_MEMORY_MODELS="models")
