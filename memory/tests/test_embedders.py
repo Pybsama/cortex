@@ -381,7 +381,7 @@ class PinnedModelTest(unittest.TestCase):
                 module._pinned(spec, cache)
 
 
-@unittest.skipUnless(os.environ.get("CORTEX_MEMORY_TEST_MODELS"), "set CORTEX_MEMORY_TEST_MODELS to run the models")
+@unittest.skipUnless(os.environ.get("CORTEX_MEMORY_TEST_MODELS"), "set CORTEX_MEMORY_TEST_MODELS to 1, or to a model")
 class FastEmbedWindowTest(unittest.TestCase):
     """Every chunk of each model, as the model reads it — special tokens included — holds in its
     window, and ``count`` leaves the special tokens out."""
@@ -390,7 +390,8 @@ class FastEmbedWindowTest(unittest.TestCase):
         from cortex_memory.embedders import FastEmbedDense
         cache = os.environ.get("CORTEX_MEMORY_MODELS")
         text = " ".join(f"Le mot{i}, et encore; du texte — {i} words." for i in range(300))
-        for name, spec in sorted(MODELS.items()):
+        only = os.environ["CORTEX_MEMORY_TEST_MODELS"]
+        for name, spec in sorted(MODELS.items()) if only == "1" else [(only, MODELS[only])]:
             for window in sorted({spec.trained, spec.limit}):
                 with self.subTest(model=name, window=window):
                     embedder = FastEmbedDense(name, window=window, cache_dir=cache)

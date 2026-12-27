@@ -43,11 +43,11 @@ SIZE_GB = {GRANITE: 0.42, BEKKO: 0.16, VOYAGE: 1.42, MINILM: 0.22, MPNET: 1.0, E
 NONINFERIORITY = -0.15
 
 
-def setups() -> List[Setup]:
+def setups(dense: Sequence[Tuple[str, int]] = DENSE, sparse: Sequence[str] = SPARSE) -> List[Setup]:
     out = []
-    for model, window in DENSE:
+    for model, window in dense:
         out.append(Setup(model, window))
-        out.extend(Setup(model, window, sparse) for sparse in SPARSE)
+        out.extend(Setup(model, window, s) for s in sparse)
     return out
 
 
@@ -79,12 +79,13 @@ def extra_corpus(limit: int = 600) -> List[Section]:
 # -- running -------------------------------------------------------------------------------------
 
 def run(sections: Sequence[Section], questions: Sequence[Question], *, cache: Optional[str],
-        only: Iterable[str] = (), log=print) -> Dict[str, dict]:
+        only: Iterable[str] = (), log=print, dense: Sequence[Tuple[str, int]] = DENSE,
+        sparse: Sequence[str] = SPARSE) -> Dict[str, dict]:
     from ..embedders import FastEmbedDense
     wanted = set(only)
     results: Dict[str, dict] = {}
-    for model, window in DENSE:
-        group = [s for s in setups() if (s.model, s.window) == (model, window)
+    for model, window in dense:
+        group = [s for s in setups(dense, sparse) if (s.model, s.window) == (model, window)
                  and (not wanted or s.name in wanted)]
         if not group:
             continue
@@ -97,16 +98,16 @@ def run(sections: Sequence[Section], questions: Sequence[Question], *, cache: Op
         log(f"  {len(chunked.texts)} chunks embedded in {chunked.embed_s:.0f} s")
         sparse_cache: Dict[str, Tuple[object, list, float]] = {}
         for setup in group:
-            sparse = sparse_vectors = None
+            encoder = sparse_vectors = None
             sparse_s = 0.0
             if setup.sparse:
                 if setup.sparse not in sparse_cache:
-                    encoder = _sparse_encoder(setup.sparse, cache)
+                    made = _sparse_encoder(setup.sparse, cache)
                     t = time.perf_counter()
-                    vectors = encoder.encode_documents(chunked.texts)
-                    sparse_cache[setup.sparse] = (encoder, vectors, time.perf_counter() - t)
-                sparse, sparse_vectors, sparse_s = sparse_cache[setup.sparse]
-            engine = Engine(setup, embedder, sparse, chunked, sparse_vectors)
+                    vectors = made.encode_documents(chunked.texts)
+                    sparse_cache[setup.sparse] = (made, vectors, time.perf_counter() - t)
+                encoder, sparse_vectors, sparse_s = sparse_cache[setup.sparse]
+            engine = Engine(setup, embedder, encoder, chunked, sparse_vectors)
             scores = measure(setup.name, engine, questions, chunked.embed_s + sparse_s)
             results[setup.name] = _record(setup, engine, scores, chunked, questions)
             log(f"  {setup.name}: recall@10 {statistics.mean(scores.recall10.values()):.3f}, "

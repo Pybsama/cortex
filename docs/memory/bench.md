@@ -56,14 +56,33 @@ python3 -m cortex_memory.bench models --json results.json   # every setup, again
 python3 -m cortex_memory.bench models --holdout --only NAME  # a setup, on the held-out questions
 python3 -m cortex_memory.bench decide results.json          # the default, hybrid, the sizes again, the cut
 python3 -m cortex_memory.bench drift "multilingual-e5-large@512+bm25@french"   # a second corpus beside it
+python3 -m cortex_memory.bench follow --model NAME --json one.json     # one model, timed against the default
+python3 -m cortex_memory.bench table one.json --reference bench/reference.json
 CORTEX_MEMORY_TEST_MODELS=1 python3 -m unittest tests.test_embedders   # each model's window
 ```
 
 `decide` reads the file alone, and needs neither; one made with `--holdout` is read with `--holdout`.
 `--t 0.82 0.83` names the cosines to cut at.
 
-The `memory-bench` workflow runs `models` and the windows' check by hand, on CI's runner, and keeps
-the numbers as an artifact.
+### In CI, monthly and by hand
+
+The `memory-bench` workflow runs on the first of each month, and by hand: *Actions → memory-bench →
+Run workflow*, on any branch — a release's, before its pull request to `main`. One job a model; the
+table lands on the run's page. With no input, it measures the shortlist: granite, bekko, voyage and e5.
+
+- **What it follows.** Recall@10 on the gold set, and each model's time as a ratio to the default
+  model's, measured before and after it on the same runner: a runner's seconds change from one run to
+  the next. The table points at a recall that moved by 0.03, and at a ratio that moved by half, from
+  the numbers recorded in `memory/bench/reference.json`. A change of the spec or of the docs moves
+  recall too: look at the cause before the model.
+- **What fails it.** Only the default model, with BM25's French stemmer, no longer passing the gate.
+- **Trying another model.** Give its Hugging Face repository, `owner/name`, with its pooling and its
+  prefixes, as its card says: no code changes. It needs an ONNX file, as the engine does. The job
+  prints the entry to add to `MODELS`, the commit included.
+- **Choosing one.** The gold set proposes, the held-out questions confirm: run it again with *holdout*,
+  once, for the model proposed. Asked at each try, they would become a second gold set.
+- **Recording.** The run's `memory-bench` artifact holds a new `reference.json`. A person commits it,
+  with the reason, and adds the results below.
 
 ## Results
 

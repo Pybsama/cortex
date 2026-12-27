@@ -8,6 +8,9 @@
                         --holdout asks the held-out questions, which confirm a choice, never make one
     decide F            what F's numbers decide: the default, hybrid, the sizes again, the cut
     drift SETUP         a setup alone, then with a second corpus beside it in its collection
+    follow              one model, its time told against the default's on the same machine (follow.py)
+    table               several `follow` results in one table, beside the numbers recorded
+    plan                the models a run of the `memory-bench` workflow measures, as its matrix
 
 The command `cortex-memory bench` takes this over in phase 4.
 """
@@ -273,7 +276,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     drift.add_argument("--models", default=os.environ.get("CORTEX_MEMORY_MODELS"))
     for command in (decide, drift):
         command.add_argument("--t", nargs="+", type=float, help="the cosines to cut at; default 0.30 to 0.95")
+    from . import follow
+    follow.arguments(sub)
     args = parser.parse_args(argv)
+    if args.command in follow.COMMANDS:
+        return follow.COMMANDS[args.command](ROOT, args)
     if args.command == "check":
         return cmd_check(ROOT)
     if args.command == "run":
