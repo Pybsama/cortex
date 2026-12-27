@@ -91,9 +91,21 @@ class CheckTest(unittest.TestCase):
         self.repo.commit({"core/cortex_core/a.py": "a = 2\n", "core/pyproject.toml": CORE_TOML.format(v="0.1.1")})
         self.assertFalse(any("memory" in e for e in self.check()))
 
-    def test_the_dockerfile_counts_for_the_component(self):
+    def test_each_file_a_distribution_ships_counts_for_it(self):
+        for path, name in (("memory/Dockerfile", "memory"), ("memory/image.lock", "memory"),
+                           ("memory/README.md", "memory"), ("memory/cortex_memory/new.py", "memory"),
+                           ("core/README.md", "core"), ("core/cortex_core/new.py", "core")):
+            with self.subTest(path):
+                self.repo.commit({path: "changed\n"})
+                errors = self.check()
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"xodlabs-cortex-{name}: {path} changed", errors[0])
+                self.repo.git("reset", "-q", "--hard", "HEAD~1")
+
+    def test_a_version_pypi_lacks_is_free_to_change(self):
+        self.held = pypi({("xodlabs-cortex-core", "0.1.0")})
         self.repo.commit({"memory/Dockerfile": "FROM y\n"})
-        self.assertIn("memory/Dockerfile", self.check()[0])
+        self.assertEqual(self.check(), [])
 
     def test_a_dependency_change_counts_the_version_line_does_not(self):
         self.repo.commit({"memory/pyproject.toml": MEMORY_TOML.format(v="0.1.0").replace("<0.2", "<0.3")})
@@ -103,6 +115,18 @@ class CheckTest(unittest.TestCase):
         self.repo.commit({"docs/x.md": "1\n"}, tag="1.11.1")
         self.repo.commit({"docs/x.md": "2\n"}, tag="1.12.0-rc.1")
         self.assertEqual(d.previous_release(self.repo.root, "HEAD"), "1.11.1")
+        self.repo.git("tag", "1.9.0")                                  # numbers, not text: 1.9 before 1.11
+        self.repo.git("checkout", "-q", "-b", "next")
+        self.repo.commit({"docs/x.md": "3\n"}, tag="2.0.0")
+        self.assertEqual(d.previous_release(self.repo.root, "main"), "1.11.1")
+
+    def test_the_gate_s_exit_code_is_the_check_s(self):
+        self.repo.commit({"memory/Dockerfile": "FROM y\n"})
+        for held, code in ((self.held, 1), (pypi(set()), 0)):
+            with mock.patch.object(d, "check", lambda *args, check=d.check, held=held: check(*args, lookup=held)), \
+                    mock.patch("builtins.print") as printed:
+                self.assertEqual(d.main(["--root", str(self.repo.root), "check", "--base", "HEAD", "--head", "HEAD"]), code)
+            self.assertEqual("::error::xodlabs-cortex-memory" in str(printed.call_args_list), bool(code))
 
     def test_no_release_yet_checks_nothing(self):
         repo = Repo(Path(self.tmp.name) / "fresh")
@@ -127,10 +151,13 @@ class PlanTest(unittest.TestCase):
         self.assertFalse(chosen["xodlabs-cortex-memory"]["moved"])
         self.assertEqual(chosen["image_tag"], "0.1.0-core0.2.0")
         self.assertEqual(chosen["image_line"], "0.1")
+        both = d.plan(self.root, tag="1.12.0", run=41, lookup=pypi(set()))
+        self.assertEqual(both["xodlabs-cortex-memory"]["core_pin"], "", "a release requires its core by a range")
 
     def test_a_candidate_that_moves_both_pins_its_core(self):
         chosen = d.plan(self.root, tag="1.12.0-rc.1", run=41, lookup=pypi(set()))
         self.assertEqual(chosen["image_tag"], "0.1.0.dev41-core0.2.0.dev41")
+        self.assertEqual(chosen["image_line"], "", "a candidate moves no line")
         d.set_versions(self.root, chosen)
         self.assertIn('version = "0.2.0.dev41"', (self.root / "core/pyproject.toml").read_text())
         memory = (self.root / "memory/pyproject.toml").read_text()
@@ -286,6 +313,25 @@ class WorkflowTest(unittest.TestCase):
         for step in (build, attest, tags):
             self.assertIn("if: steps.exists.outputs.pushed != 'true'", step)
 
+    def test_nothing_is_published_before_the_guard_passed(self):
+        self.assertIn("\n  build:\n    name: build\n    needs: guard\n", self.text)
+        for answers, code in ((["completed\tsuccess"], 0), (["", "in_progress\t", "completed\tsuccess"], 0),
+                              (["completed\tfailure"], 1), (["completed\tcancelled"], 1), ([""], 1)):
+            with self.subTest(answers=answers), tempfile.TemporaryDirectory() as folder:
+                count = f"n=$(cat {folder}/n 2>/dev/null || echo 0); echo $((n + 1)) > {folder}/n"
+                lines = "\n".join(f"[ $n = {i} ] && printf '%s\\n' '{a}' && exit 0" for i, a in enumerate(answers))
+                got = self.run_step("Wait for the release guard's run on the tag",
+                                    {"gh": f"{count}\n{lines}\nprintf '%s\\n' '{answers[-1]}'", "sleep": "exit 0"},
+                                    GH_TOKEN="t", TAG="1.11.0", SHA="abc")
+                self.assertEqual(got[0], code, got[1])
+                self.assertEqual("::error::" in got[1], bool(code))
+
+    def test_a_candidate_s_image_takes_its_tag_alone(self):
+        for line, tags in (("0.1", ["0.1", "0.1.0-core0.1.0"]), ("", ["0.1.0-core0.1.0"])):       # the whole tag last
+            code, said, _ = self.run_step("Tags", {"docker": 'echo "$*"'}, IMAGE="i", TAG="0.1.0-core0.1.0", LINE=line,
+                                          DIGEST="sha256:abc")
+            self.assertEqual((code, said), (0, "".join(f"buildx imagetools create --tag i:{t} i@sha256:abc\n" for t in tags)))
+
     def test_the_image_a_pull_request_builds_is_the_one_published(self):
         tests = (Path(__file__).resolve().parents[3] / "workflows" / "memory-tests.yml").read_text(encoding="utf-8")
         job = tests.split("\n  published-image:\n")[1].split("\n  summary:\n")[0]
@@ -382,6 +428,18 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(d.compare(self.path, opener=self.opener(wheel({"x/a.py": "a"}))), "same")
         with self.assertRaises(SystemExit):
             d.compare(self.path, opener=self.opener(wheel({"x/a.py": "b"})))
+
+    def test_a_version_held_without_the_wheel_is_never_published(self):
+        def opener(url, timeout=0):
+            return io.BytesIO(b'{"urls": [{"filename": "x-0.1.0.tar.gz", "url": "file"}]}')
+        with self.assertRaisesRegex(SystemExit, "without the wheel"):
+            d.compare(self.path, opener=opener)
+
+    def test_an_index_that_does_not_answer_holds_nothing_to_conclude_from(self):
+        def opener(url, timeout=0):
+            raise urllib.error.HTTPError(url, 503, "down", {}, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            d.compare(self.path, opener=opener)
 
     def test_the_tool_that_built_it_is_no_content(self):
         for version in ("84.0.0", "85.0.0"):
