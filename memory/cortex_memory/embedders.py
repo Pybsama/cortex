@@ -54,14 +54,19 @@ class ModelSpec:
     dimension: int = 0
 
 
-#: The local models (§3.6): the default and voyage-4-nano, from the second bench, then the four
-#: multilingual models fastembed 0.9.1 serves.
+#: The local models (§3.6): the default, bekko and voyage-4-nano, from the second bench, then the
+#: four multilingual models fastembed 0.9.1 serves.
 MODELS: Dict[str, ModelSpec] = {
     "ibm-granite/granite-embedding-97m-multilingual-r2": ModelSpec(
         "ibm-granite/granite-embedding-97m-multilingual-r2", 512, 512,
         repo="ibm-granite/granite-embedding-97m-multilingual-r2",
         revision="d0638e6c9b1f30388df3fd3187951b547c422883",
         files=("onnx/model.onnx",), pooling="CLS", dimension=384),
+    "hotchpotch/bekko-embedding-v1-a8m": ModelSpec(
+        "hotchpotch/bekko-embedding-v1-a8m", 512, 512,
+        repo="hotchpotch/bekko-embedding-v1-a8m",
+        revision="c721113d59a1d91b447450324f51c4b3332c924a",
+        files=("onnx/model.onnx",), pooling="MEAN", dimension=384),
     "MongoDB/voyage-4-nano": ModelSpec(
         "MongoDB/voyage-4-nano", 512, 512,
         "Represent the query for retrieving supporting documents: ", "Represent the document for retrieval: ",
