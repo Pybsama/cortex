@@ -1,7 +1,8 @@
 name: memory tests
 
-# The memory engine's bench (ADR-016 §3.9). Its gold set names sections of the spec and the docs,
-# so a change to them runs it too: a question whose answer moves must follow it.
+# The memory engine (ADR-016): its bench (§3.9), the reference store and its contract suite (§3.2),
+# the indexer (§3.4). The gold set names sections of the spec and the docs, so a change to them runs
+# it too: a question whose answer moves must follow it.
 on:
   push:
     branches: [main, "release/**", "[0-9]+.x"]     # a pull request's branch runs as a pull request, once
@@ -33,9 +34,11 @@ jobs:
         with:
           base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           head: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          # the component, and the corpus its gold set names; the action that says what changed
+          # the component, the core whose interfaces it implements, and the corpus its gold set
+          # names; the action that says what changed
           paths: |
             memory/**
+            core/**
             agents/**
             docs/**
             project-overview.md
@@ -65,8 +68,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # Phase 1 is standard library only: the bench runs from source, nothing installed.
-      - name: Run the bench's suite, and check the gold set
+      # Standard library only so far: the bench, the reference store and the indexer run from
+      # source, the core beside them, nothing installed.
+      - name: Run the component's suite, and check the gold set
         working-directory: memory
         run: |
           python3 --version
@@ -75,13 +79,28 @@ jobs:
           python3 -m cortex_memory.bench check
           python3 -m cortex_memory.bench run
 
+  # Windows finds a program, git, in its own way, and writes paths and links otherwise.
+  windows:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: sources (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Run the sources' suite
+        working-directory: memory
+        run: python -m unittest tests.test_sources -v
+
   # The one check the ruleset requires of this workflow, by a name no matrix changes: it passes
   # when each job it needs passed or was skipped, and fails on any other result — `abandoned` too,
   # which GitHub gives a job no runner took (ADR-009 §3.10, #236).
   summary:
     name: memory tests
     if: always()
-    needs: [changes, test]
+    needs: [changes, test, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed, or was skipped
