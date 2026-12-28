@@ -72,10 +72,10 @@ class JoinTest(ServerCase):
         self.settings = load({"CORTEX_MEMORY_HOME": folder.name})
         self.record = Path(folder.name) / "service.json"
 
-    def join(self, port, instance="x"):
+    def join(self, port, instance="x", *, locked=True):
         self.record.write_text(json.dumps({"pid": os.getpid(), "port": port, "token": "t", "instance": instance}))
         with mock.patch.object(client_module, "PING_TIMEOUT", 0.3):
-            return client_module._join(self.settings, locked=True)
+            return client_module._join(self.settings, locked=locked)
 
     def test_a_service_slow_to_answer_keeps_its_record(self):
         service = self.server(body=json.dumps({"instance": "x"}).encode())
@@ -105,6 +105,10 @@ class JoinTest(ServerCase):
                     mock.patch.object(client_module, "subprocess") as started:
                 client_module._spawn(self.settings)
                 self.assertEqual(started.Popen.call_args.kwargs["env"]["PYTHONPATH"].split(os.pathsep), [*ours, str(deps)])
+
+    def test_only_the_lock_s_holder_removes_a_record(self):
+        self.assertIsNone(self.join(support.free_port(), locked=False))
+        self.assertTrue(self.record.exists(), "another command may be starting a service")
 
     def test_a_record_no_service_answers_for_is_dropped(self):
         service = self.server(body=json.dumps({"instance": "another"}).encode())

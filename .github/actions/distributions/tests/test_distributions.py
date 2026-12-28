@@ -292,6 +292,7 @@ class WorkflowTest(unittest.TestCase):
         for said, attested, code, outputs in (
                 ("", True, 0, {"pushed": "true"}), ("", False, 1, {}), ("ERROR: ghcr.io/o/cortex-memory:0: not found", True, 0, {}),
                 ("ERROR: unexpected status from GET request to https://ghcr.io/token: 403 Forbidden", True, 0, {}),
+                ("ERROR: failed to authorize: denied: denied", True, 0, {}),
                 ("ERROR: unexpected status from HEAD request: 503 Service Unavailable", True, 1, {})):
             with self.subTest(said=said, attested=attested):
                 got = self.run_step("Pushed already", {
