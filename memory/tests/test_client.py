@@ -88,6 +88,24 @@ class JoinTest(ServerCase):
         self.assertIsNotNone(self.join(service.server_port))
         self.assertEqual({path for _, path, _ in service.asked}, {"/v1/status?brief=1"})
 
+    def test_the_service_is_given_no_folder_of_the_project_on_its_path(self):
+        base = Path(self.record.parent).resolve()
+        workspace, nested, plain, deps = (base / n for n in ("workspace", "workspace/api", "plain/sub", "deps"))
+        for folder in (nested, plain, deps):
+            folder.mkdir(parents=True)
+        alone = support.repository(base / "alone", {"docs/a.md": "# A"})
+        (workspace / "cortex.toml").write_text('theme = "none"\n', encoding="utf-8")
+        ours = [str(support.ROOT / "memory"), str(support.ROOT / "core")]
+        self.addCleanup(os.chdir, os.getcwd())
+        for cwd, given in ((workspace, "."), (nested, ".."), (nested, str(workspace / "src")), (nested, str(nested)),
+                           (plain, ".."), (plain, str(plain)), (alone / "docs", str(alone / "src"))):
+            os.chdir(cwd)
+            path = os.pathsep.join([os.path.relpath(ours[0]), ours[1], given, str(deps)])
+            with self.subTest(cwd=cwd.name, given=given), mock.patch.dict(os.environ, PYTHONPATH=path), \
+                    mock.patch.object(client_module, "subprocess") as started:
+                client_module._spawn(self.settings)
+                self.assertEqual(started.Popen.call_args.kwargs["env"]["PYTHONPATH"].split(os.pathsep), [*ours, str(deps)])
+
     def test_a_record_no_service_answers_for_is_dropped(self):
         service = self.server(body=json.dumps({"instance": "another"}).encode())
         for port in (support.free_port(), service.server_port):

@@ -191,11 +191,14 @@ def _spawn(settings: Settings) -> subprocess.Popen:
         env["CORTEX_MEMORY_MODELS"] = settings.models
     # Neither run in the command's folder, a project's, nor reading its modules: -P keeps the
     # folder off the import path, where a project's own secrets.py would be the service's. Nor from
-    # PYTHONPATH, which a project's environment sets: its folders are left out, but for this command's own.
-    project = repository_root(Path.cwd()) or Path.cwd().resolve()
+    # PYTHONPATH, which a project's environment sets: its folders are left out, and what is relative to
+    # where the command runs, but for this command's own.
+    from .push import project_root                                             # it imports this module
+    projects = {project_root(Path.cwd()), repository_root(Path.cwd()) or Path.cwd().resolve()}
     ours = {Path(file).parents[1].resolve() for file in (__file__, cortex_core.__file__)}
-    paths = [Path(p).resolve() for p in env.pop("PYTHONPATH", "").split(os.pathsep) if p]
-    env["PYTHONPATH"] = os.pathsep.join(str(p) for p in paths if p in ours or project not in (p, *p.parents))
+    paths = [Path(p) for p in env.pop("PYTHONPATH", "").split(os.pathsep) if p]
+    env["PYTHONPATH"] = os.pathsep.join(str(p.resolve()) for p in paths if p.resolve() in ours or (
+        p.is_absolute() and projects.isdisjoint((p.resolve(), *p.resolve().parents))))
     kwargs: Dict[str, Any] = {"cwd": str(settings.home)}
     if os.name == "nt":
         kwargs["creationflags"] = 0x00000008 | 0x00000200                    # DETACHED, NEW_PROCESS_GROUP
