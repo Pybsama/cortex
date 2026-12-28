@@ -18,6 +18,7 @@ project's view (``project_sources``), resolved by the caller.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -514,6 +515,43 @@ def _spec_folder(root: Path) -> Optional[Path]:
     return root / "cortex" if os.path.isdir(root / "cortex") else None
 
 
+def _links(folder: Path, root: Path) -> List[Path]:
+    """The links the system follows to open ``folder``, from ``root``, a real path, when it is written
+    from there; each where it really is. A ``..`` leaves the folder a link leads to, not the one that
+    holds the link — but on Windows, which reads it as text."""
+    if os.name == "nt":
+        folder = Path(os.path.normpath(folder))
+    at, links = root if root in folder.parents else Path(folder.anchor), []
+    parts = list(folder.parts[len(at.parts):])
+    while parts and len(links) < 64:                      # no system follows more, and a loop ends
+        part = parts.pop(0)
+        if part == "..":
+            at = at.parent
+            continue
+        at = at / part
+        if _is_link(at):
+            links.append(at)
+            target = Path(os.readlink(at).removeprefix("\\\\?\\"))              # as Windows writes a junction's
+            at, parts = (Path(target.anchor), [*target.parts[1:], *parts]) if target.anchor else (
+                at.parent, [*target.parts, *parts])
+    return links
+
+
+def _tracked(path: Path, holder: Path) -> bool:
+    """Whether the repository ``holder`` tracks ``path``, a link or a project's file, or cannot say. The
+    files are compared, not their names: a disk may open one by another case, accent or short name."""
+    link, listed = _is_link(path), _git(holder, "ls-files", "-s", "-z")
+    if listed is None:
+        return True
+    for entry in filter(None, listed.split("\0")):
+        mode, name = entry.split(" ", 1)[0], entry.split("\t", 1)[1]
+        if mode == "120000" if link else name.lower().endswith(path.name):
+            with contextlib.suppress(OSError):
+                if os.path.samestat(os.lstat(path), os.lstat(holder / name)):
+                    return True
+    return False
+
+
 def _walks_into(source: Source, folder: Path) -> bool:
     """Whether a local source's walk reads ``folder``: below its root, no repository between them."""
     root = Path(source.root)
@@ -529,20 +567,23 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
     from cortex_core.workspace import services
 
     root = Path(project_root).resolve()
-    held = repository_root(root) is not None
 
     def led_out(folder: Path, by: str) -> bool:
-        """Whether the project's repository leads ``folder`` out of the project: by a link it tracks, or
-        by its file ``by``. A clone would choose what is read on this machine. What git does not track is
-        the developer's own, and leads anywhere; Cortex's store holds nothing of theirs."""
-        real, at = folder.resolve(), Path(os.path.normpath(folder))
-        if not held or root == real or root in real.parents or spec_version_of(real, environ) is not None:
+        """Whether a repository leads ``folder`` out of the project: by a link it tracks — each that
+        holds the link is asked, a submodule for its own —, or by the project's file ``by``. A clone would
+        choose what is read on this machine. What git does not track is the developer's own, and leads
+        anywhere; Cortex's store holds nothing of theirs."""
+        real, top = folder.resolve(), repository_root(root) or root
+        if root == real or root in real.parents or spec_version_of(real, environ) is not None:
             return False
-        for path in [p for p in (at, *at.parents) if root in p.parents and _is_link(p)] or [root / by]:
-            name = path.relative_to(root).as_posix()
-            listed = _git(root, "ls-files", "-z", "--", f":(icase,literal){name}")       # a disk may ignore case
-            if listed is None or name.lower() in listed.lower().split("\0"):
-                log.warning("%s is not read: %s, which the repository tracks, leads out of the project", folder, name)
+        links = [path for path in _links(folder, root) if top in path.parents]
+        # past a link of the developer's, `..` goes where the file that writes it says
+        for path in links if links and ".." not in folder.parts else [*links, root / by]:
+            # each repository that holds it is asked: one can track a file below the `.git` of another
+            holders = {repository_root(at) for at in path.parents if at == top or top in at.parents}
+            if any(_tracked(path, holder) for holder in holders if holder is not None):
+                log.warning("%s is not read: %s, which the repository tracks, leads out of the project", folder,
+                            Path(os.path.relpath(path, root)).as_posix())
                 return True
         return False
 

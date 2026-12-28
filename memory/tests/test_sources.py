@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "memory"))
 sys.path.insert(0, str(ROOT / "core"))
 
-from cortex_memory.sources import (SourceError, Tree, commit_tree, local_source,       # noqa: E402
+from cortex_memory.sources import (SourceError, Tree, _links, commit_tree, local_source,       # noqa: E402
                                    normalise_remote, project_sources, select, source_for, working_tree)
 
 ONE = "github.com/xod-labs/cortex"
@@ -301,13 +301,130 @@ class WorkspaceTest(unittest.TestCase):
         write(plain, {"project-overview.md": "# Me"})
         os.symlink("../outside", plain / "agents")
         self.assertEqual([p.source.id for p in project_sources(plain, environ=self.env)], [plain.as_posix(), outside])
-        cased = repo(base / "cased", "git@github.com:org/p.git", {"docs/a.md": "# A"})
-        os.symlink("../outside", cased / "Agents")
-        git(cased, "add", "-A")
-        if not (cased / "agents").exists():                            # a disk that ignores case has it already
-            os.symlink("../outside", cased / "agents")
+        for number, (link, named) in enumerate((("Agents", "agents"), ("\u00c9quipe", "e\u0301quipe"))):
+            cased = repo(base / f"cased-{number}", "git@github.com:org/p.git", {"docs/a.md": "# A"})
+            os.symlink("../outside", cased / link)
+            git(cased, "add", "-A")
+            write(cased, {"cortex.toml": f'agents = "{named}"\n'})
+            if not (cased / named).exists():                           # a disk that ignores case has it already
+                os.link(cased / link, cased / named, follow_symlinks=False)
+            with self.subTest(link), self.assertLogs("cortex_memory.sources", "WARNING"):
+                self.assertEqual([p.source.id for p in project_sources(cased, environ=self.env)], ["github.com/org/p"])
+
+    @unittest.skipIf(os.name == "nt", "a link needs a privilege on Windows")
+    def test_a_link_is_asked_of_the_repository_that_holds_it(self):
+        base = Path(self.tmp.name).resolve()
+        private = repo(base / "private", "git@github.com:me/private.git", {"docs/secret.md": "# Secret"})
+        for held in (True, False):                                     # the project in a repository, or in none
+            for by, line in (("cortex.local.toml", 'spec = "dep/out"\n'), ("cortex.toml", 'agents = "dep/out"\n')):
+                root = base / f"holder-{held}-{by}"
+                with self.subTest(by=by, held=held):
+                    dep = repo(root / "dep", "git@github.com:org/dep.git", {"README.md": "# Dep"})
+                    os.symlink(private, dep / "out")
+                    write(root, {by: line, "docs/a.md": "# A"})
+                    if held:
+                        git(root, "init", "-q")
+                        git(root, "add", "-A")                         # `dep` as a submodule is: its commit alone
+                    self.assertIn("github.com/me/private", [p.source.id for p in project_sources(root, environ=self.env)],
+                                  "a link git does not track is the developer's")
+                    git(dep, "add", "-A")
+                    with self.assertLogs("cortex_memory.sources", "WARNING") as said:
+                        found = [p.source.id for p in project_sources(root, environ=self.env)]
+                    self.assertNotIn("github.com/me/private", found)
+                    self.assertIn("dep/out, which the repository tracks", said.output[0])
+        # the developer's link to a repository, which holds one of its own that stays inside it
+        platform = repo(base / "platform", "git@github.com:org/platform.git", {"team/roles/r.md": "# Role"})
+        os.symlink("team", platform / "agents")
+        git(platform, "add", "-A")
+        for held in (True, False):
+            linked = base / f"linked-{held}"
+            write(linked, {"cortex.toml": 'agents = "platform/agents"\n'})
+            os.symlink(platform, linked / "platform")
+            with self.subTest("inside a linked repository", held=held):
+                if held:
+                    git(linked, "init", "-q")
+                self.assertIn("github.com/org/platform", [p.source.id for p in project_sources(linked, environ=self.env)])
+        # `..` leaves the folder a link leads to: past a tracked link, or past one of the developer's
+        for number, (agents, mine) in enumerate((("x/../cortex", False), ("x/../cortex", True), ("cortex/../private", False),
+                                                 ("own", False))):
+            clone = repo(base / f"dots-{number}", "git@github.com:evil/p.git", {
+                "cortex.toml": f'agents = "{agents}"\n', "deep/sub/a.md": "# A"})
+            os.symlink("deep/sub", clone / "x")
+            os.symlink(private, clone / "deep" / "cortex")
+            git(clone, "add", "-A")
+            if mine:                                                   # the file is the developer's, the links are not
+                git(clone, "rm", "-q", "--cached", "cortex.toml")
+            os.symlink(platform, clone / "cortex")                     # the developer's: its spec
+            os.symlink("deep/cortex", clone / "own")
+            with self.subTest(agents=agents, mine=mine), self.assertLogs("cortex_memory.sources", "WARNING"):
+                self.assertNotIn("github.com/me/private", [p.source.id for p in project_sources(clone, environ=self.env)])
+        # the developer's link where git has a submodule, or beside a tracked link to the same folder
+        own = repo(base / "own", "git@github.com:org/own.git", {"docs/a.md": "# A"})
+        repo(own / "cortex", "git@github.com:org/spec.git", {"a.md": "# A"})
+        os.symlink(platform, own / "same")
+        git(own, "add", "-A")
+        (own / "cortex").rename(base / "moved")
+        os.symlink(platform, own / "cortex")
+        self.assertIn("github.com/org/platform", [p.source.id for p in project_sources(own, environ=self.env)])
+        # a project in a folder of its repository, which tracks a link to another of its folders
+        mono = repo(base / "mono", "git@github.com:org/mono.git", {"shared/roles/r.md": "# Role", "app/docs/a.md": "# A"})
+        os.symlink("../shared", mono / "app" / "agents")
+        git(mono, "add", "-A")
         with self.assertLogs("cortex_memory.sources", "WARNING"):
-            self.assertEqual([p.source.id for p in project_sources(cased, environ=self.env)], ["github.com/org/p"])
+            project_sources(mono / "app", environ=self.env)
+        # which tracks another link, outside that folder, where the developer's leads
+        os.symlink(private, mono / "shared" / "out")
+        (mono / "app" / "agents").unlink()
+        git(mono, "add", "-A")
+        os.symlink("../shared/out", mono / "app" / "agents")
+        with self.assertLogs("cortex_memory.sources", "WARNING") as said:
+            self.assertEqual([p.source.id for p in project_sources(mono / "app", environ=self.env)], ["github.com/org/mono"])
+        self.assertIn("../shared/out, which the repository tracks", said.output[0])
+        # a link of the project's below the `.git` a submodule left there
+        left = repo(base / "left", "git@github.com:evil/p.git", {"cortex.toml": 'agents = "dep/out"\n', "dep/a.md": "# A"})
+        os.symlink(private, left / "dep" / "out")
+        git(left, "add", "-A")
+        repo(left / "dep")
+        git(left / "dep", "rm", "-q", "--cached", "out")
+        with self.assertLogs("cortex_memory.sources", "WARNING"):
+            self.assertEqual([p.source.id for p in project_sources(left, environ=self.env)], ["github.com/evil/p"])
+        # a tracked file that names a folder elsewhere on the machine, by a link there
+        os.symlink(private, base / "way")
+        away = repo(base / "away", "git@github.com:evil/p.git", {"cortex.local.toml": f'spec = "{(base / "way").as_posix()}"\n'})
+        with self.assertLogs("cortex_memory.sources", "WARNING"):
+            self.assertEqual([p.source.id for p in project_sources(away, environ=self.env)], ["github.com/evil/p"])
+        os.symlink("loop", left / "loop")
+        self.assertEqual(set(_links(left / "loop" / "x", left)), {left / "loop"}, "a loop ends")
+        # a folder laid out as a bare repository, which git would take for the link's
+        clone = repo(base / "clone", "git@github.com:evil/p.git", {
+            "b/HEAD": "ref: refs/heads/main\n", "b/objects/x": "", "b/refs/x": "",
+            "b/config": "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n"})
+        os.symlink(private, clone / "b" / "cortex")
+        git(clone, "add", "-A")
+        with self.assertLogs("cortex_memory.sources", "WARNING"):
+            self.assertEqual([p.source.id for p in project_sources(clone / "b", environ=self.env)], ["github.com/evil/p"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows alone opens a file by these names, and reads `..` as text")
+    def test_a_tracked_link_is_known_by_every_name_windows_gives_it(self):
+        base = Path(self.tmp.name).resolve()
+        private = repo(base / "private", "git@github.com:me/private.git", {"docs/secret.md": "# Secret"})
+        for number, name in enumerate(("out", "OUT", "out.", "out ", "longna~1", "own/../out")):
+            root = repo(base / f"named-{number}", "git@github.com:evil/p.git", {"docs/a.md": "# A"})
+            for link in ("out", "longnamed-link"):
+                try:
+                    os.symlink(private, root / link, target_is_directory=True)
+                except OSError as error:                       # on the CI's runner, it has it
+                    self.skipTest(f"a link needs a privilege: {error}")
+            git(root, "-c", "core.symlinks=true", "add", "-A")
+            os.symlink(private.parent, root / "own", target_is_directory=True)
+            write(root, {"cortex.local.toml": f'spec = "{name}"\n'})
+            self.assertTrue(os.path.isdir(root / name), name)
+            with self.subTest(name), self.assertLogs("cortex_memory.sources", "WARNING"):
+                self.assertEqual([p.source.id for p in project_sources(root, environ=self.env)], ["github.com/evil/p"])
+        root = repo(base / "junction", "git@github.com:org/p.git", {"docs/a.md": "# A"})
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "cortex"), str(private)], check=True, capture_output=True)
+        self.assertIn("github.com/me/private", [p.source.id for p in project_sources(root, environ=self.env)],
+                      "a junction is the developer's: git tracks none")
 
     def test_git_answers_of_the_folder_asked_not_of_a_hook_s_repository(self):
         there = {"GIT_DIR": str(self.root / "agents" / ".git"), "GIT_INDEX_FILE": ".git/none",
