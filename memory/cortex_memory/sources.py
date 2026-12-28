@@ -57,7 +57,8 @@ _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 def normalise_remote(url: str) -> Optional[str]:
     """``host/path`` for a remote, or ``None`` when it names a local path, or holds a password that
-    cannot be told from the path: one with a ``/`` left as it is, whose ``@`` then falls in the path.
+    cannot be told from the path: one with a ``/`` left as it is, or in a URL that lost its
+    ``https://``, whose ``@`` then falls in the path.
 
     The scheme, the credentials, the port, a query, a trailing ``/`` and a final ``.git`` are dropped; the
     scp-like form ``git@host:org/repo`` reads as ``ssh://`` with the path after the colon; the host
@@ -72,13 +73,13 @@ def normalise_remote(url: str) -> Optional[str]:
         if scheme.group(1).lower() == "file":
             return None
         authority, _, path = re.split(r"[?#]", scheme.group(2))[0].partition("/")
-        if "@" in path:
-            return None
     else:
         scp = _SCP.match(url)
         if not scp:
             return None
         authority, path = scp.group(1), scp.group(2)
+    if "@" in path:
+        return None
     host = authority.rpartition("@")[2]
     if host.startswith("["):                       # an IPv6 address keeps its colons
         host = host[:host.index("]") + 1] if "]" in host else host

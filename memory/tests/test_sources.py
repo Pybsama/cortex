@@ -46,7 +46,7 @@ class RemotesTest(unittest.TestCase):
              "C:\\repos\\cortex", "C:/repos/cortex", ""]
     #: A password with a "/" left as it is: what follows it is no path to name a source by.
     UNREADABLE = ["https://user:SEC/RET@github.com/xod-labs/cortex", "https://SEC/RET@github.com/xod-labs/cortex",
-                  "https://user:S@EC/RET@github.com/xod-labs/cortex"]
+                  "https://user:S@EC/RET@github.com/xod-labs/cortex", "oauth2:SECRET@github.com/xod-labs/cortex"]
 
     def test_every_form_is_one_source(self):
         for url, expected in self.MATRIX:
