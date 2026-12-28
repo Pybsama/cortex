@@ -253,6 +253,13 @@ class WhatDoesNotCountTests(unittest.TestCase):
                 "https://github.com/xod-labs/cortex/blob/main/agents/roles/ghost.md, my-cortex/docs/ghost.md\n")
         self.assertEqual(self.p.missing(text), [])
 
+    def test_paths_in_a_url_query_or_fragment_are_not_dispatches(self):
+        text = ("https://example.org/view?file=roles/product/ghost.md\n"
+                "[site](https://example.org/page#cortex/docs/ghost.md)\n"
+                "<https://example.org/?roles/product/ghost.md> `roles/product/after.md`\n")
+        self.assertEqual(self.p.missing(text), [
+            "line 3: 'roles/product/after.md' is in neither the spec nor an overlay tier of this file's cascade"])
+
     def test_paths_outside_the_spec_s_folders_and_the_layers(self):
         text = ("`cortex.toml`, `project-context.md`, `agents/project-context.md`, `docs/ghost.md`,\n"
                 "`capabilities/ghost.md`, `personalities/ghost/theme.md`, `cortex/README.md`, `templates/ghost.md`\n")
@@ -273,6 +280,17 @@ class WhatDoesNotCountTests(unittest.TestCase):
                 "````text\n~~~~~\n`roles/ghost/c.md`\n`````\n`roles/ghost/after.md`\n")
         self.assertEqual(self.p.missing(text), [
             "line 10: 'roles/ghost/after.md' is in neither the spec nor an overlay tier of this file's cascade"])
+
+    def test_a_quoted_fence_ends_in_its_own_quote(self):
+        text = ("> ```markdown\n> roles/product/ghost.md\n> ```\n"
+                "> > ~~~\n>> roles/product/other.md\n> > ~~~~\n"
+                "> roles/product/after.md\n")
+        self.assertEqual(self.p.missing(text), [
+            "line 7: 'roles/product/after.md' is in neither the spec nor an overlay tier of this file's cascade"])
+
+    def test_a_quoted_fence_does_not_hide_prose_outside_its_quote(self):
+        self.assertEqual(prose_lines("> > ~~~\n> > example\n> prose"), ["", "", "> prose"])
+        self.assertEqual(prose_lines("~~~\n> ~~~\nexample\n~~~\nprose"), ["", "", "", "", "prose"])
 
     def test_an_unclosed_fence_runs_to_the_end(self):
         self.assertEqual(self.p.missing("```\n`roles/ghost/a.md`\n"), [])

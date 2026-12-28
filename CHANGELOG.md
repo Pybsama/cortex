@@ -7,6 +7,9 @@ release note under [`changelog/`](changelog/).
 
 ## [Unreleased]
 
+### Fixed
+- **`cortex validate` skips paths in URLs and in fenced code inside blockquotes** ([#439](https://github.com/xod-labs/cortex/issues/439)). A query, fragment or quoted example could trigger `REFERENCE_NOT_FOUND` and fail `--strict`.
+
 ## [1.10.0] - 2026-11-28 — Resistance Is Useless _(Released)_
 [Full notes](changelog/1.10.0.md)
 
