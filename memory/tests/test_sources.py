@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -411,6 +412,50 @@ class WorkspaceTest(unittest.TestCase):
         git(clone, "add", "-A")
         with self.assertLogs("cortex_memory.sources", "WARNING"):
             self.assertEqual([p.source.id for p in project_sources(clone / "b", environ=self.env)], ["github.com/evil/p"])
+
+    def test_a_file_that_finds_the_sources_is_a_file_and_small(self):
+        """A project can make each a link to a device, read with no end, or to any file of the machine."""
+        base = Path(self.tmp.name).resolve()
+        write(base / "outside", {"roles/r.md": "# Role"})
+        cases = (("cortex.local.toml", 'spec = "../outside"\n'), ("cortex.toml", 'agents = "../outside"\n'),
+                 (".synced", '{"version": "9.9.9"}\n'),
+                 ("svc/project-overview.md", "<!-- @alias: api -->\n"))
+
+        def view(root):
+            return [(p.source.id, p.roles) for p in project_sources(root, environ=self.env)]
+
+        def fill(pipe, text, stop):
+            while not stop.is_set():                                    # each open of a reader gets the text, and an end
+                with contextlib.suppress(BrokenPipeError), open(pipe, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+
+        for number, (name, text) in enumerate(cases):
+            root = base / f"small-{number}"
+            write(root, {"docs/a.md": "# A", "svc/project-overview.md": "# S"})
+            (root / name).unlink(missing_ok=True)
+            (root / "svc").mkdir(exist_ok=True)
+            with self.subTest(name, held="read"):
+                write(root, {name: text})
+                read = view(root)
+            with self.subTest(name, held="large"):
+                write(root, {name: text + "\n" * (1 << 20)})
+                (self.assertEqual if name.endswith(".md") else self.assertNotEqual)(view(root), read)
+            if name.endswith(".md"):                                    # its first lines alone are read, and their start
+                write(root, {name: " " * 1000 + text})
+                self.assertNotEqual(view(root), read)
+            if hasattr(os, "mkfifo"):
+                with self.subTest(name, held="a pipe"):
+                    (root / name).unlink()
+                    os.mkfifo(root / name)
+                    stop = threading.Event()
+                    writer = threading.Thread(target=fill, args=(root / name, text, stop), daemon=True)
+                    writer.start()
+                    try:
+                        self.assertNotEqual(view(root), read)
+                    finally:
+                        stop.set()
+                        os.close(os.open(root / name, os.O_RDONLY | os.O_NONBLOCK))
+                        writer.join(5)
 
     @unittest.skipUnless(os.name == "nt", "Windows alone opens a file by these names, and reads `..` as text")
     def test_a_tracked_link_is_known_by_every_name_windows_gives_it(self):

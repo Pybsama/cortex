@@ -19,6 +19,7 @@ project's view (``project_sources``), resolved by the caller.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -39,6 +40,7 @@ CONTEXT_FILES = ("project-overview.md", "project-context.md")
 MARKDOWN = (".md", ".mdx")
 SPEC_COPY = ".synced"             # what `cortex sync` writes at the root of a copy of the spec
 OVERLAY_HEADER = "<!-- OVERLAY"
+_SMALL = 1 << 20                   # bytes: no file `_small` reads comes near it
 log = logging.getLogger(__name__)
 # Folders a local source never walks into: dependency trees, as the service scan skips them.
 _SKIPPED_DIRS = {".git", "node_modules", "vendor", ".venv", "__pycache__"}
@@ -181,10 +183,23 @@ def spec_version_of(path: Path, environ: Mapping[str, str] = os.environ) -> Opti
     return relative.parts[0] if relative.parts else None
 
 
+def _small(path: Path, whole: bool = True) -> bytes:
+    """The bytes of a file read to find a project's sources, before what git tracks is known: a project
+    can make it a link to anything. A device or a pipe has no end, and none of these files is large:
+    ``OSError`` for either — but the start alone of a large one when it is not asked ``whole``."""
+    if not os.path.isfile(path):
+        raise OSError(errno.EINVAL, "not a file", str(path))
+    with open(path, "rb") as handle:
+        data = handle.read(_SMALL + 1)                    # its size is not asked: one of `/proc` says 0
+    if whole and len(data) > _SMALL:
+        raise OSError(errno.EFBIG, os.strerror(errno.EFBIG), str(path))
+    return data
+
+
 def _copied_version(path: Path) -> Optional[str]:
     """The version of the copy of a release at ``path``; ``None`` for any other folder."""
     try:
-        version = json.loads((path / SPEC_COPY).read_text(encoding="utf-8")).get("version")
+        version = json.loads(_small(path / SPEC_COPY).decode("utf-8")).get("version")
     except (OSError, ValueError, AttributeError):
         return None
     return version if isinstance(version, str) and version else None
@@ -499,11 +514,11 @@ _ALIAS = re.compile(r"<!--\s*@alias:\s*@?([^\s>]+)\s*-->")
 
 def _alias(service: Path) -> str:
     try:
-        first = (service / "project-overview.md").read_text(encoding="utf-8", errors="replace").splitlines()[:3]
+        first = _small(service / "project-overview.md", whole=False).decode("utf-8", errors="replace").splitlines()[:3]
     except OSError:
         first = []
     for line in first:
-        found = _ALIAS.search(line)
+        found = _ALIAS.search(line[:1000])                # it reads a long line again from each `<!--`
         if found:
             return found.group(1)
     return service.name
@@ -511,7 +526,7 @@ def _alias(service: Path) -> str:
 
 def _spec_folder(root: Path) -> Optional[Path]:
     try:
-        spec = tomllib.loads((root / LOCAL_FILE).read_text(encoding="utf-8")).get("spec")
+        spec = tomllib.loads(_small(root / LOCAL_FILE).decode("utf-8")).get("spec")
     except (OSError, ValueError):
         spec = None
     if isinstance(spec, str) and spec:
@@ -625,7 +640,10 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
         spec = None
     if spec is not None:
         add(source_for(spec, environ), "spec")
-    agents = loose_agents(str(root))
+    agents = None
+    with contextlib.suppress(OSError):
+        _small(root / PROJECT_FILE)                       # the core's reader takes a file of any size
+        agents = loose_agents(str(root))
     team = root / (agents if isinstance(agents, str) and agents else "agents")
     team_read = os.path.isdir(team) and not led_out(team, PROJECT_FILE)
     if team_read:
