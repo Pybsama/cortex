@@ -132,15 +132,17 @@ def _pinned(spec: ModelSpec, cache_dir: Optional[str]) -> str:
     return str(folder)
 
 
-def _register(spec: ModelSpec) -> None:
-    """Name a pinned model to fastembed, once a process."""
+def _register(spec: ModelSpec) -> str:
+    """Describe a pinned model to fastembed, once a process, and return the name it is given there: its
+    own, since fastembed may know the repository already, with another file or another pooling."""
     from fastembed import TextEmbedding
     from fastembed.common.model_description import ModelSource, PoolingType
-    if any(m["model"].lower() == spec.name.lower() for m in TextEmbedding.list_supported_models()):
-        return
-    TextEmbedding.add_custom_model(model=spec.name, pooling=PoolingType[spec.pooling], normalization=True,
-                                   sources=ModelSource(hf=spec.repo), dim=spec.dimension,
-                                   model_file=spec.files[0], additional_files=list(spec.files[1:]))
+    name = f"{spec.repo}@{spec.revision}/{spec.files[0]}:{spec.pooling}"
+    if not any(m["model"].lower() == name.lower() for m in TextEmbedding.list_supported_models()):
+        TextEmbedding.add_custom_model(model=name, pooling=PoolingType[spec.pooling], normalization=True,
+                                       sources=ModelSource(hf=spec.repo), dim=spec.dimension,
+                                       model_file=spec.files[0], additional_files=list(spec.files[1:]))
+    return name
 
 
 class FastEmbedDense:
@@ -161,11 +163,11 @@ class FastEmbedDense:
         self.spec = spec
         self.window = window
         self.model_id = f"fastembed:{model}@{window}"
-        extra = {}
+        named, extra = model, {}
         if spec.repo:
-            _register(spec)
+            named = _register(spec)
             extra["specific_model_path"] = _pinned(spec, cache_dir)
-        self._model = TextEmbedding(model, cache_dir=cache_dir, threads=threads, **extra)
+        self._model = TextEmbedding(named, cache_dir=cache_dir, threads=threads, **extra)
         inner = self._model.model
         if hasattr(inner, "_ensure_tokenizer"):
             inner._ensure_tokenizer()
