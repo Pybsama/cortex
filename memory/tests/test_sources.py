@@ -3,6 +3,7 @@
 import contextlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -445,6 +446,14 @@ class WorkspaceTest(unittest.TestCase):
             self.assertEqual(working_tree(local_source(self.root / "api")).paths, ["project-context.md"])
             self.assertIn("roles/README.md", commit_tree(source, "HEAD").paths)
 
+    @unittest.skipUnless(os.name == "nt", "Windows alone looks for a program in the current folder")
+    def test_a_program_of_the_project_is_never_git(self):
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", self.root / "api" / "git.exe")
+        code = "from pathlib import Path; from cortex_memory.sources import source_for; print(source_for(Path('.')).id)"
+        done = subprocess.run([sys.executable, "-P", "-c", code], cwd=self.root / "api", capture_output=True, text=True,
+                              env={**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "memory"), str(ROOT / "core")))})
+        self.assertEqual((done.stdout.strip(), done.stderr), ("github.com/org/api", ""))
+
     def test_a_git_that_fails_is_an_error_not_an_empty_source(self):
         root = repo(Path(self.tmp.name) / "broken", "git@github.com:org/broken.git", {"docs/a.md": "# A"})
         source = source_for(root, self.env)
@@ -453,7 +462,8 @@ class WorkspaceTest(unittest.TestCase):
             with self.subTest(one.kind), self.assertRaises(SourceError) as failed:
                 working_tree(one)
         said = subprocess.run(["git", "-C", source.root, "ls-files"], capture_output=True, text=True)
-        self.assertIn(f"git -C {source.root} ls-files", str(failed.exception).replace(str(root), source.root))
+        listed = str(Path(source.root))                                                # as this system writes it
+        self.assertIn(f"git -C {listed} ls-files", str(failed.exception).replace(str(root), listed))
         self.assertIn("index", said.stderr, "the command it names says why")
 
     def test_a_repository_git_cannot_list_stops_no_other(self):
@@ -469,7 +479,7 @@ class WorkspaceTest(unittest.TestCase):
         (root / ".git" / "config").write_text("[core", encoding="utf-8")              # or a folder of another user
         found, = project_sources(root, environ=self.env)
         self.assertTrue(found.source.refused)
-        with self.assertRaisesRegex(SourceError, f"cannot list the files of {re.escape(found.source.root)}"):
+        with self.assertRaisesRegex(SourceError, f"cannot list the files of {re.escape(str(Path(found.source.root)))}"):
             working_tree(found.source)
         (root.parent / ".git").mkdir()                                                 # no repository: nothing in it
         self.assertEqual(source_for(root.parent, self.env).kind, "local")

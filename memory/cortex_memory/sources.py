@@ -104,6 +104,10 @@ _GIT_LOCAL = frozenset({
 })
 
 
+if os.name == "nt":            # Windows looks for a program in the current folder, a project's, before `PATH`
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
+
 def git(root: object, *args: str, **how) -> subprocess.CompletedProcess:
     """git, asked of the folder ``root`` and not of the repository a hook's variables name; listing
     files, it starts no monitor, which a repository's configuration names as a command."""
