@@ -7,6 +7,9 @@ release note under [`changelog/`](changelog/).
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-28 — There Was a Point to This Story _(Released)_
+[Full notes](changelog/1.11.0.md)
+
 ### Added
 - **The memory engine: search a project's spec, team's layers, services and docs by meaning** ([ADR-016](docs/adr/ADR-016-memory-engine.md), [#38](https://github.com/xod-labs/cortex/issues/38)). `cortex-memory` is a component of its own, installed apart, on Python 3.11 or later — `uvx --from xodlabs-cortex-memory cortex-memory`: `index`, `search`, `status`, `stop`, and `mcp`, which gives an IDE's agent the search. One service a machine holds the index and the model, in Cortex's data folder. By default no text leaves the machine: the model, IBM's `granite-embedding-97m-multilingual-r2`, runs on the CPU, beside BM25. Six other models, or an OpenAI-compatible endpoint, are a setting away. The `cortex` binary does not change. [How to use it](docs/memory/README.md).
 - **A team's server, `ghcr.io/xod-labs/cortex-memory`** ([ADR-016](docs/adr/ADR-016-memory-engine.md) §3.8, [#38](https://github.com/xod-labs/cortex/issues/38)). A machine pushes committed text only, read from the commit: neither an uncommitted change nor an ignored file reaches the server. One token searches, another pushes, and the server refuses to listen to the network without them.
