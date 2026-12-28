@@ -1212,6 +1212,23 @@ class LockTests(SyncTestCase):
 class ThemeHintTests(SyncTestCase):
     """Whom to call when the theme changed (#397): the theme recorded once it is said, never before."""
 
+    def test_a_unicode_line_separator_in_the_team_folder_survives_two_syncs(self):
+        folder = "team\u2028folder"
+        project = self.project(extra=f'agents = "{folder}"\n')
+        (project / ".git").mkdir()   # the team's folder is read only from a committed cortex.toml
+        local = project / "cortex.local.toml"
+        for _ in range(2):
+            self.assert_ok(self.sync(project))
+            self.assertEqual(tomllib.loads(local.read_text(encoding="utf-8"))["synced"]["agents"], folder)
+
+    def test_a_unicode_line_separator_in_a_theme_note_stays_in_the_comment(self):
+        project = self.project()
+        local = project / "cortex.local.toml"
+        local.write_text("# synced theme: h2g2\u2028my own note\n", encoding="utf-8")
+        for _ in range(2):
+            self.assert_ok(self.sync(project))
+            self.assertIn("synced", tomllib.loads(local.read_text(encoding="utf-8")))
+
     def test_a_sync_cut_short_after_its_write_leaves_the_hint_to_the_next(self):
         sync, version = in_process()
         project = self.project(version=version)
