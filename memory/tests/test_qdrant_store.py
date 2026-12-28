@@ -154,6 +154,7 @@ class FolderTest(unittest.TestCase):
             with self.assertRaises(VectorStoreError) as second:
                 QdrantVectorStore(path=str(Path(tmp) / "held"))
             self.assertIn("already accessed", str(second.exception))
+            del second                    # it holds the lock's file open, and Windows deletes no open file
             held.close()
             with self.assertRaises(VectorStoreError) as closed:
                 held.collections()
