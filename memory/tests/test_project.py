@@ -236,7 +236,7 @@ class WorkspaceTest(unittest.TestCase):
                 self.assertEqual(self.points(), {mine, f"cortex-spec@{version}"}, "the one it reads, and no other")
             with mock.patch.object(engine_module, "project_sources", side_effect=engine_module.SourceError("a file")):
                 self.assertEqual(self.engine.drop_stale()["sources"], [], "not known now: what it read last stays")
-        self.assertEqual(list(self.engine.state()), [mine])
+        self.assertEqual(list(self.engine.state()), [str(root)])
 
     def test_drop_stale_removes_a_copy_of_the_spec_that_is_gone(self):
         root = self.base / "copied"
