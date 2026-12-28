@@ -11,15 +11,18 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "memory"))
 sys.path.insert(0, str(ROOT / "core"))
 
+from cortex_memory import embedders                                    # noqa: E402
 from cortex_memory.bench import follow                                 # noqa: E402
 from cortex_memory.bench.__main__ import main                          # noqa: E402
 from cortex_memory.embedders import MODELS                             # noqa: E402
 from cortex_memory.settings import DEFAULT_MODEL                      # noqa: E402
+from cortex_memory.testing import HashEmbedder                         # noqa: E402
 
 BUCKETS = ("fr-fr", "en-en", "fr-en", "identifiers")
 
@@ -101,6 +104,22 @@ class TimeTest(unittest.TestCase):
                               {"index_s": 3.0, "query_ms": 10.0})
         self.assertEqual(found, {"index_s": 3.0, "query_ms": 0.5})
 
+    def test_the_times_are_of_the_whole_corpus_and_of_a_question(self):
+        now = [0.0]
+
+        def takes(seconds):
+            def call(_):
+                now[0] += seconds()
+            return call
+
+        asked = iter([0.5, 0.001, 0.003] + [0.002] * 100)
+        embedder = types.SimpleNamespace(embed_documents=takes(lambda: 4.8), embed_query=takes(lambda: next(asked)))
+        with mock.patch.object(follow.time, "perf_counter", lambda: now[0]):
+            timed = follow._timed(embedder, ["a chunk"] * 960, ["a question"] * 50)
+        self.assertAlmostEqual(timed["index_s"], 48.0)                 # 96 of the 960 chunks were timed
+        self.assertAlmostEqual(timed["query_ms"], 2.0)
+        self.assertEqual(sum(1 for _ in asked), 103 - follow.ASKED)
+
     def test_a_sample_spreads_over_the_corpus(self):
         seen = []
         embedder = types.SimpleNamespace(embed_documents=seen.extend, embed_query=lambda q: None)
@@ -108,6 +127,78 @@ class TimeTest(unittest.TestCase):
         self.assertEqual(len(seen), follow.SAMPLE)
         self.assertGreater(int(seen[-1]), 900)
         self.assertGreater(timed["index_s"], 0)
+
+
+class FollowTest(unittest.TestCase):
+    """`follow` and its command, on the real corpus and questions: only the models, the clock and the
+    qdrant indexes are the test's."""
+    TIMES = ({"index_s": 1.0, "query_ms": 10.0}, {"index_s": 6.0, "query_ms": 5.0}, {"index_s": 3.0, "query_ms": 10.0})
+
+    def follow(self, *args):
+        """The command run: its exit code, its result, what it said, and what each clock measured."""
+        timed, times = [], iter(self.TIMES)
+
+        def embedder(model, *, window, cache_dir):
+            made = HashEmbedder(dimension=4, window=window)
+            made.model, self.spec = model, MODELS[model]
+            return made
+
+        def clock(embedder, texts, questions):
+            timed.append((embedder.model, list(texts), list(questions)))
+            return next(times)
+
+        def run(sections, questions, *, dense, sparse, **_):
+            self.dense = dense
+            return {s: {"sparse": s, "recall10": {q.id: float(s == follow.FRENCH) for q in questions if q.gold}}
+                    for s in (None, *sparse)}
+
+        out, err = io.StringIO(), io.StringIO()
+        hub = types.SimpleNamespace(HfApi=lambda: Hub("onnx/model.onnx", "onnx/other.onnx"))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(embedders, "FastEmbedDense", embedder), \
+                mock.patch.object(follow, "_timed", clock), mock.patch.object(follow.sweep, "run", run), \
+                mock.patch.object(follow, "machine", dict), mock.patch.dict(sys.modules, huggingface_hub=hub), \
+                mock.patch.dict(MODELS), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            path = Path(tmp) / "result.json"
+            code = main(["follow", *args, "--json", str(path)])
+            result = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        return code, result, out.getvalue() + err.getvalue(), timed
+
+    def test_a_model_is_timed_between_two_times_of_the_default(self):
+        small = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+        code, result, _, timed = self.follow("--model", small)
+        self.assertEqual((code, [model for model, _, _ in timed]), (0, [DEFAULT_MODEL, small, DEFAULT_MODEL]))
+        self.assertEqual(result["ratio"], {"index_s": 3.0, "query_ms": 0.5})
+        self.assertEqual(result["time"], self.TIMES[1])
+        self.assertEqual((result["model"], result["window"], self.dense), (small, 128, ((small, 128),)))
+        self.assertEqual(timed[0], timed[2], "both times of the default are of one work")
+        self.assertEqual(result["chunks"], len(timed[1][1]), "each model is timed on its own chunks")
+        self.assertGreater(len(timed[1][1]), len(timed[0][1]))
+        self.assertEqual({k: s["gate"] for k, s in result["setups"].items()},
+                         {"dense": False, "french": True, "english": False})
+        self.assertEqual(result["setups"]["french"]["buckets"], dict.fromkeys((*BUCKETS, "all"), 1.0))
+        self.assertNotIn("entry", result)
+
+    def test_a_repository_is_run_as_asked_and_gives_its_entry(self):
+        code, result, said, timed = self.follow(
+            "--repository=a/b", "--revision=" + "c" * 40, "--file=onnx/other.onnx", "--pooling=CLS", "--window=256",
+            "--query-prefix=q: ", "--document-prefix=d: ", "--holdout")
+        self.assertEqual((self.spec.revision, self.spec.files), ("c" * 40, ("onnx/other.onnx",)), "the model loaded")
+        self.assertEqual((code, timed[1][0], self.dense), (0, "a/b", (("a/b", 256),)))
+        self.assertEqual({k: result["entry"][k] for k in ("repo", "revision", "pooling", "query_prefix", "passage_prefix",
+                                                          "trained", "dimension", "files")},
+                         {"repo": "a/b", "revision": "c" * 40, "pooling": "CLS", "query_prefix": "q: ",
+                          "passage_prefix": "d: ", "trained": 256, "dimension": 4, "files": ["onnx/other.onnx"]})
+        self.assertIn('"pooling": "CLS"', said)
+        held = [q.question for q in follow.load_gold(ROOT / "memory" / "bench" / "holdout.jsonl")]
+        self.assertEqual((result["questions"], timed[1][2]), ("holdout.jsonl", held))
+
+    def test_one_model_and_one_only_is_followed(self):
+        for args, said in (((), "and not both"), (("--model", DEFAULT_MODEL, "--repository=a/b"), "and not both"),
+                           (("--repository", DEFAULT_MODEL), "name it as a model"), (("--model=a/b",), "by its repository")):
+            with self.subTest(args=args):
+                code, result, printed, timed = self.follow(*args)
+                self.assertEqual((code, result, timed), (2, None, []))
+                self.assertIn(said, printed)
 
 
 class TableTest(unittest.TestCase):
@@ -126,15 +217,43 @@ class TableTest(unittest.TestCase):
         self.assertNotIn("other, dense", text)
         self.assertIn("no number recorded", follow.table([result("new")], held))
 
-    def run_table(self, *results):
+    def test_a_row_reads_each_setup_and_bucket_in_its_column(self):
+        def row(model, base, gates):
+            made = result(model)
+            made["setups"] = {k: {"recall10": {f"{b}{i}": base + n / 100 for b in BUCKETS for i in range(5)}, "gate": gates[n],
+                                  "buckets": {b: base + n / 100 + m / 1000 for m, b in enumerate((*BUCKETS, "all"))}}
+                              for n, (k, _) in enumerate(follow.SETUPS)}
+            return made
+        ours, other = row(DEFAULT_MODEL, 0.8, (False, True, False)), row("other", 0.5, (True, False, True))
+        third = row("third", 0.6, (False, True, False))
+        other["setups"]["dense"]["recall10"] = ours["setups"]["dense"]["recall10"]
+        text = follow.table([other, ours, third], follow.record([ours, other, third]))
+        rows = [line for line in text.splitlines() if line.startswith("| ")][1:]
+        self.assertEqual([r.split(" | ")[0] for r in rows], [f"| {DEFAULT_MODEL}", "| third", "| other"])
+        self.assertTrue(rows[0].startswith(f"| {DEFAULT_MODEL} | 0.804 | 0.814 | 0.824 | 0.812 | pass | — | "), rows[0])
+        self.assertTrue(rows[2].startswith("| other | 0.504 | 0.514 | 0.524 | 0.512 | fail | -0.300 [-0.300, -0.300] | "), rows[2])
+        code, _, _ = self.run_table(ours)
+        self.assertEqual(code, 0, "the gate is asked of the default with BM25's French stemmer")
+
+    def test_a_rise_and_a_faster_model_are_pointed_at_too(self):
+        held = follow.record([result(DEFAULT_MODEL, 0.86, index=4.0), result("kept", 0.5)])
+        text = follow.table([result(DEFAULT_MODEL, 0.9, index=2.0)], held)
+        self.assertIn("recall@10 0.900, recorded at 0.860", text)
+        self.assertIn("× 2.00 the default's time, recorded at × 4.00", text)
+        code, said, recorded = self.run_table(result(DEFAULT_MODEL, 0.9, index=2.0), held=held)
+        self.assertIn("recorded at 0.860", said, "the command reads the numbers it is given")
+        self.assertEqual((code, set(recorded["models"])), (0, {DEFAULT_MODEL, "kept"}))
+
+    def run_table(self, *results, held=None):
         with tempfile.TemporaryDirectory() as tmp:
             files = []
             for i, r in enumerate(results):
                 files.append(Path(tmp) / f"{i}.json")
                 files[-1].write_text(json.dumps(r), encoding="utf-8")
-            out, recorded = io.StringIO(), Path(tmp) / "reference.json"
+            out, recorded, reference = io.StringIO(), Path(tmp) / "reference.json", Path(tmp) / "held.json"
+            reference.write_text(json.dumps(held or {}), encoding="utf-8")
             with contextlib.redirect_stdout(out):
-                code = main(["table", *map(str, files), "--record", str(recorded)])
+                code = main(["table", *map(str, files), "--reference", str(reference), "--record", str(recorded)])
             return code, out.getvalue(), json.loads(recorded.read_text(encoding="utf-8"))
 
     def test_only_the_default_failing_the_gate_is_red(self):
