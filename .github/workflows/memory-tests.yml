@@ -48,6 +48,7 @@ jobs:
             .github/actions/distributions/**
             .github/workflows/memory-tests.yml
             .github/workflows/memory-publish.yml
+            .github/workflows/memory-bench.yml
       # What decides the published image, apart from the component's own code: how it is built, its
       # dependencies, and the model it holds.
       - id: image

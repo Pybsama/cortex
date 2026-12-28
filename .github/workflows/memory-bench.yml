@@ -1,27 +1,57 @@
 name: memory-bench
 
-# The memory bench on the real models (ADR-016 §3.9): every setup — each model at its windows,
-# dense alone and with each sparse encoder — against BM25 on the gold set, and each model's window
-# contract. Run by hand: it downloads the models, gigabytes, and takes long. The numbers land as an
-# artifact; a person records them in docs/memory/bench.md.
+# The memory bench on the real models (ADR-016 §3.9), monthly and by hand: one job a model, through
+# the engine's own embedder, chunker and store. Each job times the default model beside its own, so
+# that a ratio is followed, never a runner's seconds. The table lands on the run's page; the numbers
+# as an artifact, which a person records in memory/bench/reference.json and docs/memory/bench.md.
+# Before a release, run it by hand on the release's branch.
 on:
+  schedule:
+    - cron: "17 3 1 * *"        # the first of the month
   workflow_dispatch:
     inputs:
-      only:
-        description: Setups to run, space-separated (empty runs them all)
-        required: false
+      models:
+        description: "The engine's models, space-separated; all; empty for the shortlist"
         default: ""
+      repository:
+        description: "Another model of Hugging Face, owner/name, with an ONNX file"
+        default: ""
+      revision:
+        description: "That model's commit; empty for its latest"
+        default: ""
+      file:
+        description: "Its ONNX file"
+        default: "onnx/model.onnx"
+      pooling:
+        description: "How it makes one vector: its card says"
+        type: choice
+        options: [MEAN, CLS, LAST_TOKEN]
+        default: MEAN
+      query_prefix:
+        description: "What it reads before a question, final space included"
+        default: ""
+      document_prefix:
+        description: "What it reads before a document, final space included"
+        default: ""
+      holdout:
+        description: "Ask the held-out questions: to confirm a choice, never to make one"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: memory-bench-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  bench:
-    name: memory bench
+  plan:
+    name: models
     runs-on: ubuntu-latest
-    timeout-minutes: 240
-    env:
-      CORTEX_MEMORY_MODELS: ${{ github.workspace }}/.models
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,25 +59,96 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: plan
+        working-directory: memory
+        env:
+          MODELS: ${{ inputs.models }}
+          REPOSITORY: ${{ inputs.repository }}
+        run: |
+          jobs="$(python -m cortex_memory.bench plan --models="$MODELS" --repository="$REPOSITORY")"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+
+  bench:
+    name: ${{ matrix.model }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    env:
+      CORTEX_MEMORY_MODELS: ${{ github.workspace }}/.models
+      MODEL: ${{ matrix.model }}
+      REPOSITORY: ${{ matrix.repository }}
+    steps:
+      - uses: actions/checkout@v7
         with:
-          path: .models
-          key: memory-models-fastembed-0.9.1-granite-voyage
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Install the engine's dependencies
         run: python -m pip install --disable-pip-version-check "qdrant-client==1.20.0" "fastembed==0.9.1"
-      - name: Each model's window holds every chunk
+      - name: The model's window holds every chunk
+        if: matrix.repository == ''
+        working-directory: memory
+        run: CORTEX_MEMORY_TEST_MODELS="$MODEL" python -m unittest tests.test_embedders -v
+      - name: Run the bench
         working-directory: memory
         env:
-          CORTEX_MEMORY_TEST_MODELS: "1"
-        run: python -m unittest tests.test_embedders -v
-      - name: Run every setup
-        working-directory: memory
-        env:
-          ONLY: ${{ inputs.only }}
+          REVISION: ${{ inputs.revision }}
+          FILE: ${{ inputs.file }}
+          POOLING: ${{ inputs.pooling }}
+          QUERY_PREFIX: ${{ inputs.query_prefix }}
+          DOCUMENT_PREFIX: ${{ inputs.document_prefix }}
+          HOLDOUT: ${{ inputs.holdout }}
+          SLUG: ${{ matrix.slug }}
         run: |
-          # shellcheck disable=SC2086 # the setups are words, on purpose
-          python -m cortex_memory.bench models --json "$RUNNER_TEMP/bench.json" ${ONLY:+--only $ONLY}
+          mkdir -p "$RUNNER_TEMP/out"
+          if [ -n "$REPOSITORY" ]; then
+            which=(--repository="$REPOSITORY" --revision="$REVISION" --file="$FILE" --pooling="$POOLING"
+                   --query-prefix="$QUERY_PREFIX" --document-prefix="$DOCUMENT_PREFIX")
+          else
+            which=(--model="$MODEL")
+          fi
+          if [ "$HOLDOUT" = true ]; then which+=(--holdout); fi
+          python -W ignore -m cortex_memory.bench follow "${which[@]}" --json "$RUNNER_TEMP/out/$SLUG.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
+          name: memory-bench-${{ matrix.slug }}
+          path: ${{ runner.temp }}/out/${{ matrix.slug }}.json
+          if-no-files-found: error
+
+  table:
+    name: table
+    needs: [plan, bench]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: memory-bench-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+      # Red when the default model no longer passes the gate; anything else that moved is only said.
+      - name: Every model in one table
+        working-directory: memory
+        run: |
+          set -o pipefail
+          python -m cortex_memory.bench table "$RUNNER_TEMP"/results/*.json \
+            --reference bench/reference.json --record "$RUNNER_TEMP/reference.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
           name: memory-bench
-          path: ${{ runner.temp }}/bench.json
+          path: ${{ runner.temp }}/reference.json
+          if-no-files-found: ignore      # nothing to record from the held-out questions

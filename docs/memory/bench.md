@@ -56,14 +56,33 @@ python3 -m cortex_memory.bench models --json results.json   # every setup, again
 python3 -m cortex_memory.bench models --holdout --only NAME  # a setup, on the held-out questions
 python3 -m cortex_memory.bench decide results.json          # the default, hybrid, the sizes again, the cut
 python3 -m cortex_memory.bench drift "multilingual-e5-large@512+bm25@french"   # a second corpus beside it
+python3 -m cortex_memory.bench follow --model NAME --json one.json     # one model, timed against the default
+python3 -m cortex_memory.bench table one.json --reference bench/reference.json
 CORTEX_MEMORY_TEST_MODELS=1 python3 -m unittest tests.test_embedders   # each model's window
 ```
 
 `decide` reads the file alone, and needs neither; one made with `--holdout` is read with `--holdout`.
 `--t 0.82 0.83` names the cosines to cut at.
 
-The `memory-bench` workflow runs `models` and the windows' check by hand, on CI's runner, and keeps
-the numbers as an artifact.
+### In CI, monthly and by hand
+
+The `memory-bench` workflow runs on the first of each month, and by hand: *Actions → memory-bench →
+Run workflow*, on any branch — a release's, before its pull request to `main`. One job a model; the
+table lands on the run's page. With no input, it measures the shortlist: granite, bekko, voyage and e5.
+
+- **What it follows.** Recall@10 on the gold set, and each model's time as a ratio to the default
+  model's, measured before and after it on the same runner: a runner's seconds change from one run to
+  the next. The table points at a recall that moved by 0.03, and at a ratio that moved by half, from
+  the numbers recorded in `memory/bench/reference.json`. A change of the spec or of the docs moves
+  recall too: look at the cause before the model.
+- **What fails it.** Only the default model, with BM25's French stemmer, no longer passing the gate.
+- **Trying another model.** Give its Hugging Face repository, `owner/name`, with its pooling and its
+  prefixes, as its card says: no code changes. It needs an ONNX file, as the engine does. The job
+  prints the entry to add to `MODELS`, the commit included.
+- **Choosing one.** The gold set proposes, the held-out questions confirm: run it again with *holdout*,
+  once, for the model proposed. Asked at each try, they would become a second gold set.
+- **Recording.** The run's `memory-bench` artifact holds a new `reference.json`. A person commits it,
+  with the reason, and adds the results below.
 
 ## Results
 
@@ -528,3 +547,21 @@ the client as phase 3 left it, then with each model's prefixes added.
 - **The new client, checked** against a server that refuses any text over e5's 512 tokens, with the
   256 longest of the corpus's 2,358 chunks and e5's prefixes: 20 requests, none refused, 481 tokens at
   most, and 15 seconds for the longest.
+
+### 2026-12-27 — the first run in CI, which later ones are compared with
+
+The `memory-bench` workflow, on GitHub's runners of 4 cores, 42 minutes in all. The shortlist, and
+`multilingual-e5-small`, which the engine does not have, tried by its repository. Gold set.
+
+| Model | alone | + BM25 French | + BM25 English | indexing | a question |
+|---|---|---|---|---|---|
+| granite-97m | 0.780 | 0.910 | 0.905 | × 1.00 (356 s) | × 1.06 (8 ms) |
+| voyage-4-nano | 0.894 | 0.918 | 0.908 | × 5.37 (1,064 s) | × 6.85 (37 ms) |
+| bekko-a8m | 0.786 | 0.892 | 0.873 | × 0.30 (89 s) | × 0.23 (2 ms) |
+| e5-large | 0.807 | 0.866 | 0.830 | × 7.59 (2,276 s) | × 10.16 (74 ms) |
+| e5-small | 0.672 | 0.799 | 0.752 | × 0.92 (386 s) | × 0.89 (9 ms) |
+
+- **Recall does not depend on the machine**: alone, each local model gives the same three decimals as on the
+  second bench's own machine, through another processor.
+- **The ratio holds**: granite against itself is × 1.00 to index and × 1.06 to answer. The five jobs
+  ran on four different processors, so that their seconds do not compare.

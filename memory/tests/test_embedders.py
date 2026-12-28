@@ -345,14 +345,31 @@ class PinnedModelTest(unittest.TestCase):
             fastembed.TextEmbedding.list_supported_models.return_value = [{"model": "another"}]
             with self.subTest(model=name), mock.patch.dict(sys.modules, {
                     "fastembed": fastembed, "fastembed.common": mock.Mock(), "fastembed.common.model_description": described}):
-                module._register(spec)
+                named = module._register(spec)
                 given = fastembed.TextEmbedding.add_custom_model.call_args.kwargs
                 self.assertEqual((given["model"], given["pooling"], given["normalization"], given["dim"]),
-                                 (name, pooling, True, spec.dimension))
+                                 (named, pooling, True, spec.dimension))
                 self.assertEqual((given["model_file"], *given["additional_files"]), spec.files)
-                fastembed.TextEmbedding.list_supported_models.return_value = [{"model": name.upper()}]
+                fastembed.TextEmbedding.list_supported_models.return_value = [{"model": named.upper()}]
                 module._register(spec)
                 self.assertEqual(fastembed.TextEmbedding.add_custom_model.call_count, 1, "once a process")
+
+    def test_a_model_fastembed_has_already_is_run_as_it_is_described_here(self):
+        fastembed, tokenizers = mock.MagicMock(), mock.MagicMock()
+        fastembed.TextEmbedding.return_value.embed.return_value = [[1.0, 0.0]]
+        fastembed.TextEmbedding.list_supported_models.return_value = [{"model": "a/b"}]
+        described = mock.Mock(PoolingType={"CLS": "CLS", "MEAN": "MEAN"})
+        for pooling, file in (("CLS", "onnx/model.onnx"), ("MEAN", "onnx/model.onnx"), ("MEAN", "onnx/other.onnx")):
+            spec = module.ModelSpec("a/b", 512, 512, repo="a/b", revision="c" * 40, files=(file,), pooling=pooling, dimension=2)
+            with self.subTest(pooling=pooling, file=file), mock.patch.dict(MODELS, {"a/b": spec}), \
+                    mock.patch.object(module, "_pinned", return_value="folder"), mock.patch.dict(sys.modules, {
+                        "fastembed": fastembed, "fastembed.common": mock.Mock(), "tokenizers": tokenizers,
+                        "fastembed.common.model_description": described}):
+                self.assertEqual(module.FastEmbedDense("a/b").model_id, "fastembed:a/b@512")
+                given = fastembed.TextEmbedding.add_custom_model.call_args.kwargs
+                self.assertEqual((given["pooling"], given["model_file"]), (pooling, file))
+                self.assertEqual(fastembed.TextEmbedding.call_args.args, (given["model"],), "the model loaded is that one")
+                fastembed.TextEmbedding.list_supported_models.return_value.append({"model": given["model"]})
 
     def test_a_folder_already_filled_asks_the_network_nothing(self):
         spec = MODELS[DEFAULT_MODEL]
@@ -381,7 +398,7 @@ class PinnedModelTest(unittest.TestCase):
                 module._pinned(spec, cache)
 
 
-@unittest.skipUnless(os.environ.get("CORTEX_MEMORY_TEST_MODELS"), "set CORTEX_MEMORY_TEST_MODELS to run the models")
+@unittest.skipUnless(os.environ.get("CORTEX_MEMORY_TEST_MODELS"), "set CORTEX_MEMORY_TEST_MODELS to 1, or to a model")
 class FastEmbedWindowTest(unittest.TestCase):
     """Every chunk of each model, as the model reads it — special tokens included — holds in its
     window, and ``count`` leaves the special tokens out."""
@@ -390,7 +407,8 @@ class FastEmbedWindowTest(unittest.TestCase):
         from cortex_memory.embedders import FastEmbedDense
         cache = os.environ.get("CORTEX_MEMORY_MODELS")
         text = " ".join(f"Le mot{i}, et encore; du texte — {i} words." for i in range(300))
-        for name, spec in sorted(MODELS.items()):
+        only = os.environ["CORTEX_MEMORY_TEST_MODELS"]
+        for name, spec in sorted(MODELS.items()) if only == "1" else [(only, MODELS[only])]:
             for window in sorted({spec.trained, spec.limit}):
                 with self.subTest(model=name, window=window):
                     embedder = FastEmbedDense(name, window=window, cache_dir=cache)
