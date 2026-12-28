@@ -459,3 +459,10 @@ The first review pass on the five pull requests found the text above silent, or 
 - **A guard run started by hand is not read** (§3.10): the publication reads the run the release started. After one cancelled or failed, that run's jobs are run again, then the publication's.
 - **Two builds of one wheel are compared but for `WHEEL`** (§3.10), which names the tool that built it, and both distributions pin `setuptools`: a new one changes no published wheel.
 - **The image is built before it is published** (§3.8): on a pull request that changes it, for both architectures, its model read offline on `linux/amd64`.
+
+### 2026-12-28 — the second review of the code
+
+- **The budget** is 150 commits, decided by the maintainer that day.
+- **A link is asked of the repository that holds it** (§3.4), not of the project's alone: a link that a nested repository, a submodule or a clone tracks names no folder out of the project either. A path is followed link by link, as the system opens it, and the link found is compared with those git tracks, never its name: a disk may open one by another case, another form of an accent, or a short name of Windows. A repository git refuses says nothing of its links: they lead nowhere.
+- **Git is never a program of the project** (§3.4): Windows looks for a command in the current folder first, where a clone can hold a `git.exe`. The engine asks Windows not to.
+- **The service's `PYTHONPATH` holds no folder of the project outside git either** (§3.8): the folders of the workspace a command runs in are taken off it, and those relative to where it runs; the engine's own are kept.
