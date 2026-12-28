@@ -500,7 +500,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual((done.stdout.strip(), done.stderr), ("github.com/org/api", ""))
 
     def test_a_git_that_fails_is_an_error_not_an_empty_source(self):
-        root = repo(Path(self.tmp.name) / "broken", "git@github.com:org/broken.git", {"docs/a.md": "# A"})
+        root = repo(Path(self.tmp.name).resolve() / "broken", "git@github.com:org/broken.git", {"docs/a.md": "# A"})
         source = source_for(root, self.env)
         (root / ".git" / "index").write_bytes(b"garbage")
         for one in (source, local_source(root)):
@@ -565,7 +565,7 @@ class WorkspaceTest(unittest.TestCase):
             write(folder, {name: "# A", "b.md": "# B"})
         git(root, "add", "-A")
         git(root, "commit", "-q", "-m", "names")
-        service = repo(Path(self.tmp.name) / "services" / os.fsdecode(b"caf\xe9"), None, {"project-overview.md": "# S"}).parent
+        service = repo(Path(self.tmp.name).resolve() / "services" / os.fsdecode(b"caf\xe9"), None, {"project-overview.md": "# S"}).parent
         with self.assertLogs("cortex_memory.sources", "WARNING") as said:
             self.assertEqual([p.source.root for p in project_sources(service, environ=self.env)], [service.as_posix()])
         self.assertIn("caf? is not read", said.output[0])

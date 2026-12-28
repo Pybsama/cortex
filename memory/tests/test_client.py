@@ -1,0 +1,207 @@
+"""The client's requests (ADR-016 §3.8), against a server of the test's own: where a token goes."""
+
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+import support  # noqa: F401 — the import path
+
+from cortex_memory import cli, push
+from cortex_memory import client as client_module
+from cortex_memory.client import Client, ClientError
+from cortex_memory.settings import load
+from cortex_memory.sources import SourceError
+
+
+class Recorder(HTTPServer):
+    """Answers what it is told to, and keeps what it was asked: (method, path, headers)."""
+
+    def __init__(self, status=200, body=b"{}", headers=()):
+        self.asked, answer = [], (status, body, dict(headers))
+        self.slow = threading.Event()                 # cleared: an answer waits for it
+        self.slow.set()
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.server.asked.append((self.command, self.path, dict(self.headers)))
+                self.server.slow.wait(30)
+                self.send_response(answer[0])
+                for name, value in {"Content-Length": str(len(answer[1])), **answer[2]}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(answer[1])
+            do_GET = do_POST = answer
+
+            def log_message(self, *args):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def handle_error(self, *args):
+        pass                                          # a client that stopped waiting
+
+    def close(self):
+        self.slow.set()
+        self.shutdown()
+        self.server_close()
+
+
+class ServerCase(unittest.TestCase):
+    def server(self, **answer) -> Recorder:
+        server = Recorder(**answer)
+        self.addCleanup(server.close)
+        return server
+
+
+class JoinTest(ServerCase):
+    """A record is dropped when its service is gone, never when it is slow: it still holds the store."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.settings = load({"CORTEX_MEMORY_HOME": folder.name})
+        self.record = Path(folder.name) / "service.json"
+
+    def join(self, port, instance="x", *, locked=True):
+        self.record.write_text(json.dumps({"pid": os.getpid(), "port": port, "token": "t", "instance": instance}))
+        with mock.patch.object(client_module, "PING_TIMEOUT", 0.3):
+            return client_module._join(self.settings, locked=locked)
+
+    def test_a_service_slow_to_answer_keeps_its_record(self):
+        service = self.server(body=json.dumps({"instance": "x"}).encode())
+        service.slow.clear()
+        with self.assertRaises(ClientError) as caught:
+            self.join(service.server_port)
+        self.assertIn(f"process {os.getpid()}", str(caught.exception))
+        self.assertTrue(self.record.exists())
+        service.slow.set()
+        self.assertIsNotNone(self.join(service.server_port))
+        self.assertEqual({path for _, path, _ in service.asked}, {"/v1/status?brief=1"})
+
+    def test_the_service_is_given_no_folder_of_the_project_on_its_path(self):
+        base = Path(self.record.parent).resolve()
+        workspace, nested, plain, deps = (base / n for n in ("workspace", "workspace/api", "plain/sub", "deps"))
+        for folder in (nested, plain, deps):
+            folder.mkdir(parents=True)
+        alone = support.repository(base / "alone", {"docs/a.md": "# A"})
+        (workspace / "cortex.toml").write_text('theme = "none"\n', encoding="utf-8")
+        ours = [str(support.ROOT / "memory"), str(support.ROOT / "core")]
+        self.addCleanup(os.chdir, os.getcwd())
+        for cwd, given in ((workspace, "."), (nested, ".."), (nested, str(workspace / "src")), (nested, str(nested)),
+                           (plain, ".."), (plain, str(plain)), (alone / "docs", str(alone / "src"))):
+            os.chdir(cwd)
+            path = os.pathsep.join([os.path.relpath(ours[0]), ours[1], given, str(deps)])
+            with self.subTest(cwd=cwd.name, given=given), mock.patch.dict(os.environ, PYTHONPATH=path), \
+                    mock.patch.object(client_module, "subprocess") as started:
+                client_module._spawn(self.settings)
+                self.assertEqual(started.Popen.call_args.kwargs["env"]["PYTHONPATH"].split(os.pathsep), [*ours, str(deps)])
+
+    def test_only_the_lock_s_holder_removes_a_record(self):
+        self.assertIsNone(self.join(support.free_port(), locked=False))
+        self.assertTrue(self.record.exists(), "another command may be starting a service")
+
+    def test_a_record_no_service_answers_for_is_dropped(self):
+        service = self.server(body=json.dumps({"instance": "another"}).encode())
+        for port in (support.free_port(), service.server_port):
+            self.assertIsNone(self.join(port))
+            self.assertFalse(self.record.exists())
+
+
+class RequestTest(ServerCase):
+    def test_a_loopback_token_never_goes_through_a_proxy(self):
+        proxy, service = self.server(status=502), self.server(body=json.dumps({"instance": "x"}).encode())
+        with mock.patch.dict("os.environ", {"http_proxy": proxy.url, "no_proxy": "", "NO_PROXY": ""}):
+            for base in (service.url, service.url.replace("127.0.0.1", "localhost")):
+                self.assertEqual(Client(base, "secret").request("GET", "/v1/status"), {"instance": "x"})
+            self.assertEqual(proxy.asked, [])
+            # a team's server is reached as the machine's other addresses are
+            with self.assertRaises(ClientError):
+                Client("http://memory.example.test", "secret").request("GET", "/v1/status")
+            self.assertEqual([path for _, path, _ in proxy.asked], ["http://memory.example.test/v1/status"])
+
+    def test_a_token_is_never_sent_where_a_redirect_leads(self):
+        elsewhere = self.server()
+        service = self.server(status=302, headers={"Location": elsewhere.url + "/v1/status"})
+        with self.assertRaises(ClientError) as caught:
+            Client(service.url, "secret").request("GET", "/v1/status")
+        self.assertEqual(caught.exception.status, 302)
+        self.assertIn("redirects", str(caught.exception))
+        self.assertEqual(elsewhere.asked, [])
+
+    def test_an_answer_that_is_no_service_s_is_one_line(self):
+        page, cut = self.server(body=b"<html>Welcome</html>"), self.server(headers={"Content-Length": "999"})
+        for base in (page.url, cut.url, "http://127.0.0.1:port"):
+            with self.subTest(base=base), self.assertRaisesRegex(ClientError, "as a cortex-memory service does"):
+                Client(base, "secret").request("GET", "/v1/status")
+        with self.assertRaisesRegex(ClientError, "is no URL"):
+            Client("http://[::1", "secret")
+        half = self.server(status=502, headers={"Content-Length": "999"})
+        with self.assertRaises(ClientError) as failed:
+            Client(half.url, "secret").request("GET", "/v1/status")
+        self.assertEqual(failed.exception.status, 502)
+        quoting = self.server(status=404, body=b'{"error": "no route for Bearer secret"}')
+        with self.assertRaisesRegex(ClientError, "^no route for Bearer …$"):
+            Client(quoting.url, "secret").request("GET", "/v1/status")
+
+
+class CommandTest(ServerCase):
+    """What the command refuses before it asks the server anything, and what it asks."""
+
+    def run_cli(self, *args, **environ):
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as home, redirect_stdout(out), redirect_stderr(err), \
+                mock.patch.dict(os.environ, {"CORTEX_MEMORY_HOME": home, "CORTEX_HOME": home, **environ}):
+            return cli.main(list(args)), out.getvalue(), err.getvalue()
+
+    def test_what_is_the_server_s_or_local_is_refused(self):
+        server = self.server()
+        url, tokens = {"CORTEX_MEMORY_URL": server.url}, {"CORTEX_MEMORY_TOKEN": "r", "CORTEX_MEMORY_INDEX_TOKEN": "i"}
+        for args, environ, code, words in (
+                (["status"], url, 1, "CORTEX_MEMORY_TOKEN"),
+                (["--sparse", "off", "status"], {**url, **tokens}, 2, "CORTEX_MEMORY_SPARSE"),
+                (["index", "--docs", "notes"], {**url, **tokens}, 2, "refused on a push"),
+                (["index"], {**url, **tokens, "CORTEX_MEMORY_DOCS": "notes"}, 2, "refused on a push"),
+                (["index", "--rebuild"], {**url, **tokens}, 2, "--rebuild is local")):
+            with self.subTest(args=args, environ=sorted(environ)):
+                got, _, err = self.run_cli(*args, **environ)
+                self.assertEqual(got, code, err)
+                self.assertIn(words, err)
+        self.assertEqual(server.asked, [])
+
+    def test_a_source_dropped_is_asked_with_the_index_token(self):
+        server = self.server(body=b'{"source": "x", "points": 3}')
+        code, out, _ = self.run_cli("index", "--drop-source", "x", CORTEX_MEMORY_URL=server.url,
+                                    CORTEX_MEMORY_TOKEN="r", CORTEX_MEMORY_INDEX_TOKEN="i")
+        self.assertEqual((code, out), (0, "x: 3 points removed\n"))
+        (method, path, headers), = server.asked
+        self.assertEqual((method, path, headers["Authorization"]), ("POST", "/v1/drop", "Bearer i"))
+
+    def test_a_repository_git_refuses_is_said_and_never_pushed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = support.repository(Path(folder) / "p", {"docs/a.md": "# A"}, origin="https://example.test/team/p.git")
+            (root / ".git" / "config").write_text("[core", encoding="utf-8")
+            server = self.server()
+            with mock.patch.object(push.Path, "cwd", return_value=root):
+                code, out, _ = self.run_cli("index", CORTEX_MEMORY_URL=server.url, CORTEX_MEMORY_INDEX_TOKEN="i",
+                                            CORTEX_MEMORY_REF="main")
+        self.assertEqual((code, server.asked), (0, []))
+        self.assertIn("git cannot read this repository", out)
+
+    def test_a_project_that_cannot_be_read_is_one_line(self):
+        with mock.patch.object(push, "resolve", side_effect=SourceError("git cannot list the files of /x")):
+            code, _, err = self.run_cli("index", CORTEX_MEMORY_URL="http://127.0.0.1:9", CORTEX_MEMORY_TOKEN="r")
+        self.assertEqual((code, err), (1, "cortex-memory: git cannot list the files of /x\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

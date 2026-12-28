@@ -1,8 +1,8 @@
 """The core's distribution name is the one reserved on PyPI (#86).
 
 A package that depends on the core by a name nobody holds can be served someone else's code by an
-index: dependency confusion. `.github/workflows/pypi.yml` reserves the name it reads from
-`core/pyproject.toml`; every package of this repository that depends on the core names it so.
+index: dependency confusion. `.github/workflows/pypi.yml` reserves the name it reads from the
+distribution's `pyproject.toml`; every package of this repository that depends on the core names it so.
 """
 
 import re
@@ -49,25 +49,30 @@ class DistributionNameTests(unittest.TestCase):
                     dependents.append(path.parent.name)
                     with self.subTest(package=path.parent.name):
                         self.assertEqual(name, RESERVED)
-        self.assertEqual(sorted(set(dependents)), ["cli", "runtime"])
+        self.assertEqual(sorted(set(dependents)), ["cli", "memory", "runtime"])
 
     def test_no_package_accepts_the_placeholder(self):
         # The name holds a placeholder, 0.0.0, that installs nothing: a requirement it satisfies
         # would install it in place of ../core, and the import would fail later.
         core = tomllib.loads((ROOT / "core" / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-        for package in ("cli", "runtime"):
+        for package in ("cli", "memory", "runtime"):
             requirements = [r for r in dependencies(ROOT / package / "pyproject.toml") if requirement_name(r) == RESERVED]
             with self.subTest(package=package):
                 self.assertEqual(len(requirements), 1)
-                bound = re.fullmatch(rf"{re.escape(RESERVED)}\s*>=\s*([0-9]+(?:\.[0-9]+)*)", requirements[0].strip())
+                # An upper bound may follow: the component pins the core's minor (ADR-016 §3.10).
+                bound = re.fullmatch(rf"{re.escape(RESERVED)}\s*>=\s*([0-9]+(?:\.[0-9]+)*)(?:\s*,\s*<\s*[0-9.]+)?",
+                                     requirements[0].strip())
                 self.assertIsNotNone(bound, f"{requirements[0]!r} has no lower bound alone")
                 self.assertGreater(version(bound.group(1)), version("0.0.0"))
                 self.assertLessEqual(version(bound.group(1)), version(core))
 
-    def test_the_workflow_reserves_the_core_s_name(self):
+    def test_the_workflow_reserves_the_name_of_the_folder_asked(self):
         workflow = (ROOT / ".github" / "workflows" / "pypi.yml").read_text(encoding="utf-8")
         code = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIn('tomllib.load(open("core/pyproject.toml", "rb"))["project"]["name"]', code)
+        self.assertIn("options: [core, memory]", code)
+        self.assertIn("DISTRIBUTION: ${{ inputs.distribution }}", code)
+        self.assertRegex(code, r'tomllib\.load\(open\(sys\.argv\[1\], "rb"\)\)\["project"\]\["name"\]\)\' '
+                               r'"\$DISTRIBUTION/pyproject\.toml"')
         self.assertNotIn(RESERVED, code)
 
     def test_the_guard_can_fail(self):

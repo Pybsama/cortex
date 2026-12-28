@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from cortex_core.vectors import Filter, Match, Point, Query, VectorStoreError
 
@@ -43,6 +43,25 @@ class Report:
     skipped: List[Tuple[str, str]] = field(default_factory=list)   # layer files an unmarked root skipped, and why
 
 
+@dataclass(frozen=True)
+class Listed:
+    """A section as a push lists it: its key, class and hash, and its text when the store lacks it."""
+    path: str
+    heading: Tuple[str, ...]
+    occurrence: int
+    cls: str
+    hash: str
+    text: Optional[str] = None
+
+    @property
+    def key(self) -> Key:
+        return (self.path, self.heading, self.occurrence)
+
+
+class MissingText(VectorStoreError):
+    """A listed section whose hash the store does not hold, sent without its text."""
+
+
 def sections_of(tree: Tree, selection: Selection) -> List[Section]:
     found: List[Section] = []
     for path, cls in selection.files:
@@ -60,10 +79,6 @@ class Indexer:
     def ensure(self) -> None:
         self.store.ensure_collection(self.collection, model_id=self.embedder.model_id,
                                      dimension=self.embedder.dimension, sparse=self.sparse is not None)
-
-    def existing(self, source: Source) -> Dict[Key, Tuple[str, List[str]]]:
-        """The source's sections in the store: their hash and their points' ids."""
-        return {key: (digest, ids) for key, (digest, ids, _) in self.held(source).items()}
 
     def held(self, source: Source) -> Dict[Key, Tuple[str, List[str], str]]:
         """The source's sections in the store: their hash, their points' ids and their class."""
@@ -104,14 +119,62 @@ class Indexer:
         report.chunks = self._write(source, todo)
         return report
 
-    def _write(self, source: Source, sections: Sequence[Section]) -> int:
+    def apply(self, source: Source, listed: Sequence[Listed],
+              progress: Optional[Callable[[int, int], None]] = None) -> Report:
+        """Bring the source to ``listed``, its full list of sections (a push, §3.4): a section whose
+        hash and class the store holds is kept, another must come with its text, one not listed is
+        deleted. Raises ``MissingText`` before writing anything."""
+        self.ensure()
+        report = Report(source.id)
+        held = self.held(source)
+        todo: List[Section] = []
+        doomed: List[str] = []
+        seen = set()
+        for item in listed:
+            if item.key in seen:
+                raise VectorStoreError(f"{item.path}: section {list(item.heading)} #{item.occurrence} is listed twice")
+            seen.add(item.key)
+            found = held.pop(item.key, None)
+            if found and (found[0], found[2]) == (item.hash, item.cls):
+                report.unchanged += 1
+                continue
+            if item.text is None:
+                raise MissingText(f"{item.path}: the store holds no {item.cls} section of hash {item.hash[:12]}, "
+                                  "and its text was not sent — read the list again")
+            if found:
+                doomed.extend(found[1])
+                report.updated += 1
+            else:
+                report.added += 1
+            todo.append(Section(item.path, tuple(item.heading), item.occurrence, item.text, item.cls))
+        for _, ids, _ in held.values():
+            doomed.extend(ids)
+            report.deleted += 1
+        if doomed:
+            self.store.delete(self.collection, ids=doomed)
+        report.chunks = self._write(source, todo, progress)
+        return report
+
+    def _write(self, source: Source, sections: Sequence[Section],
+               progress: Optional[Callable[[int, int], None]] = None) -> int:
+        """Embed and upsert, whole sections to a batch: a write cut short leaves no section half
+        written, so that a section whose hash the store holds has all its chunks."""
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        pending: List[Tuple[Section, int, str, str]] = []
+        groups: List[List[Tuple[Section, int, str, str]]] = []
         for section in sections:
-            for chunk in chunk_section(self.embedder, section.heading, section.text):
-                pending.append((section, chunk.index, chunk.text, chunk.embedded))
-        for start in range(0, len(pending), BATCH):
-            batch = pending[start:start + BATCH]
+            groups.append([(section, chunk.index, chunk.text, chunk.embedded)
+                           for chunk in chunk_section(self.embedder, section.heading, section.text)])
+        batches: List[List[Tuple[Section, int, str, str]]] = []
+        for group in groups:
+            if batches and len(batches[-1]) + len(group) <= BATCH:
+                batches[-1].extend(group)
+            else:
+                batches.append(list(group))
+        total = sum(len(g) for g in groups)
+        done = 0
+        for batch in batches:
+            if not batch:
+                continue
             texts = [embedded for _, _, _, embedded in batch]
             dense = self.embedder.embed_documents(texts)
             sparse = self.sparse.encode_documents(texts) if self.sparse else [None] * len(batch)
@@ -126,7 +189,10 @@ class Indexer:
                 points.append(Point(point_id(source.id, source.ref, section.path, section.heading,
                                              section.occurrence, index), vector, sparse_vector, payload))
             self.store.upsert(self.collection, points)
-        return len(pending)
+            done += len(batch)
+            if progress:
+                progress(done, total)
+        return total
 
     def search(self, text: str, sources: Sequence[Source], *, limit: int = 8,
                classes: Sequence[str] = ()) -> list:

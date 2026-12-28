@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.changes.outputs.run }}
+      image: ${{ steps.image.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +45,25 @@ jobs:
             project-overview.md
             project-context.md
             .github/actions/changes/**
+            .github/actions/distributions/**
             .github/workflows/memory-tests.yml
+            .github/workflows/memory-publish.yml
+      # What decides the published image, apart from the component's own code: how it is built, its
+      # dependencies, and the model it holds.
+      - id: image
+        uses: ./.github/actions/changes
+        with:
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          head: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          paths: |
+            memory/Dockerfile
+            memory/image.lock
+            memory/pyproject.toml
+            core/pyproject.toml
+            memory/cortex_memory/settings.py
+            memory/cortex_memory/embedders.py
+            memory/cortex_memory/engine.py
+            .github/workflows/memory-publish.yml
 
   test:
     needs: changes
@@ -132,13 +151,121 @@ jobs:
           CORTEX_MEMORY_TEST_QDRANT_URL: ${{ matrix.server && 'http://localhost:6333' || '' }}
         run: python -m unittest tests.contract.test_vector_store tests.test_qdrant_store tests.test_sweep -v
 
+  # The component (phase 4): the local service's life and access, the server's pushes, a 2.B
+  # workspace — against qdrant embedded, with the test embedder: no model is downloaded.
+  service:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: service (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: "Ubuntu", os: ubuntu-latest }
+          - { label: "macOS", os: macos-latest }
+          - { label: "Windows, started from a venv", os: windows-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the service's dependencies
+        run: python -m pip install --disable-pip-version-check "qdrant-client==1.20.0" "mcp==2.3.0" "uvicorn==0.55.0" "starlette==1.10.0"
+      - name: Run the service's suite
+        if: runner.os != 'Windows'
+        working-directory: memory
+        env:
+          PYTHONPATH: tests
+        run: python -m unittest tests.test_service tests.test_server tests.test_project tests.test_sources -v
+      # A virtual environment's python.exe starts the interpreter as another process: what a command
+      # knows of the service it started is not the service's process id.
+      - name: Start the service from a virtual environment, and join it
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}\memory;${{ github.workspace }}\core
+          CORTEX_MEMORY_HOME: ${{ runner.temp }}\memory-home
+          CORTEX_MEMORY_TESTING: "1"
+          CORTEX_MEMORY_EMBEDDER: testing
+        run: |
+          python -m venv --system-site-packages venv
+          venv/Scripts/python -m cortex_memory index
+          venv/Scripts/python -m cortex_memory status --json > first.json
+          venv/Scripts/python -m cortex_memory status --json > second.json
+          python -c 'import json; a, b = (json.load(open(f))["instance"] for f in ("first.json", "second.json")); assert a == b, (a, b)'
+
+  # Both wheels built and installed from the files alone, every other dependency from PyPI — what a
+  # candidate's `uvx --find-links` does —, then the command run: an index and a search of this
+  # repository, through the service the first command starts.
+  wheels:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: wheels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build both wheels, install them in a fresh environment
+        run: |
+          python -m pip install --disable-pip-version-check build==1.6.1
+          python -m build --wheel --outdir dist core
+          python -m build --wheel --outdir dist memory
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --find-links dist xodlabs-cortex-memory
+      - name: Index and search this repository
+        env:
+          CORTEX_MEMORY_HOME: ${{ runner.temp }}/memory-home
+          CORTEX_MEMORY_TESTING: "1"
+          CORTEX_MEMORY_EMBEDDER: testing
+        run: |
+          cli="$RUNNER_TEMP/venv/bin/cortex-memory"
+          version=$(python -c 'import tomllib; print(tomllib.load(open("memory/pyproject.toml", "rb"))["project"]["version"])')
+          test "$("$cli" --version)" = "cortex-memory $version"
+          "$cli" index
+          "$cli" search "who pins the version" --limit 3
+          "$cli" status
+          kill "$(python -c 'import json, os; print(json.load(open(os.environ["CORTEX_MEMORY_HOME"] + "/service.json"))["pid"])')"
+
+  # The image (§3.8): built without its model, its tokens checked; nothing is pushed.
+  image:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    name: image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image and check its access
+        run: bash memory/tests/image.sh
+
+  # The image as a release publishes it (memory-publish.yml): both platforms, its model inside.
+  # Pushed nowhere, and the model loaded with no network. Gigabytes: only when what decides it changed.
+  published-image:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    name: image, as published
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build it for both platforms
+        run: docker buildx build -f memory/Dockerfile --platform linux/amd64,linux/arm64 .
+      - name: Load its model, offline
+        run: |
+          docker buildx build -f memory/Dockerfile --platform linux/amd64 --load -t cortex-memory:published .
+          docker run --rm --network none --entrypoint python cortex-memory:published -c \
+            "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load; print(build_embedder(load())[0].embed_query('offline')[:3])"
+
   # The one check the ruleset requires of this workflow, by a name no matrix changes: it passes
   # when each job it needs passed or was skipped, and fails on any other result — `abandoned` too,
   # which GitHub gives a job no runner took (ADR-009 §3.10, #236).
   summary:
     name: memory tests
     if: always()
-    needs: [changes, test, windows, qdrant]
+    needs: [changes, test, windows, qdrant, service, wheels, image, published-image]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed, or was skipped
