@@ -50,7 +50,8 @@ jobs:
         run: |
           # [.] matches a dot, and not this line's own text: the pattern cannot find itself.
           if git grep -n 'setup[.]sh\|validate-overlays[.]sh\|[.]active-theme' -- \
-               ':!CHANGELOG.md' ':!changelog' ':!docs/adr' ':!docs/migrating-to-the-binary.md'; then
+               ':!CHANGELOG.md' ':!changelog' ':!docs/adr' ':!docs/migrating-to-the-binary.md' \
+               ':!memory/bench/holdout.jsonl'; then
             echo "::error::the lines above point at the scripts ADR-008 removed"
             exit 1
           fi

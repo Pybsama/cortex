@@ -31,7 +31,7 @@ from cortex_core.vectors import VectorStoreError
 from . import __version__
 from .embedders import EmbedderError
 from .engine import API_VERSION, Engine, Refused, write_json
-from .settings import Settings
+from .settings import Settings, model_settings
 from .sources import SourceError
 from .transport import loopback
 
@@ -288,7 +288,8 @@ def serve(settings: Settings, *, host: str = "127.0.0.1", port: Optional[int] = 
     record = service_file(settings)
     if not server_mode:
         write_json(record, {"pid": os.getpid(), "port": bound, "token": token, "instance": engine.instance,
-                            "version": __version__, "api": API_VERSION}, mode=0o600)
+                            "version": __version__, "api": API_VERSION,
+                            "settings": model_settings(settings)}, mode=0o600)
     engine.load()
 
     def watch():

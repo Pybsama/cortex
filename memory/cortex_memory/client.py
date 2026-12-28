@@ -16,6 +16,7 @@ import contextlib
 import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -26,11 +27,12 @@ from typing import Any, Dict, Optional
 
 import cortex_core
 
-from .settings import SECRETS, Settings
+from .settings import SECRETS, SETTINGS, Settings, model_settings
 from .sources import repository_root
 from .transport import opener
 
 START_TIMEOUT = 120.0
+STOP_TIMEOUT = 30.0
 POLL = 0.5
 PING_TIMEOUT = 5.0
 TIMEOUT = 408                             # a ClientError's status when a service is there, but slow
@@ -174,11 +176,41 @@ def _join(settings: Settings, *, locked: bool) -> Optional[Client]:
     if _alive(int(record.get("pid", 0))):
         client = _answers(record)
         if client is not None:
+            _compare(settings, record)
             return client
     if locked:                            # only the lock's holder removes it: a service may be starting
         with contextlib.suppress(OSError):
             (settings.home / "service.json").unlink()                 # stale: removed
     return None
+
+
+def _compare(settings: Settings, record: Dict[str, Any]) -> None:
+    """Say that the service runs with another model than this command names; never replace it, since
+    an IDE may be using it."""
+    running, wanted = record.get("settings"), model_settings(settings)
+    if not isinstance(running, dict) or running == wanted:
+        return
+    names = {attr: var for attr, var, _, _ in SETTINGS}
+    changed = ", ".join(names[a] for a in wanted if running.get(a) != wanted[a])
+    print(f"cortex-memory: the local service runs with other settings than this command's ({changed}), and "
+          "keeps them until it stops: run `cortex-memory stop`, then this command again", file=sys.stderr)
+
+
+def stop(settings: Settings) -> bool:
+    """Stop the local service; ``False`` when none runs. The next command starts it again."""
+    record = _record(settings)
+    if record is None or not _alive(int(record.get("pid", 0))) or _answers(record) is None:
+        return False                      # the pid is signalled only once its service answered for it
+    pid = int(record["pid"])
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGTERM)
+    deadline = time.time() + STOP_TIMEOUT
+    while time.time() < deadline:
+        current = _record(settings)
+        if not _alive(pid) or current is None or current.get("instance") != record.get("instance"):
+            return True
+        time.sleep(0.1)
+    raise ClientError(0, f"the local service, process {pid}, did not stop in {STOP_TIMEOUT:.0f} seconds")
 
 
 def _spawn(settings: Settings) -> subprocess.Popen:
@@ -187,6 +219,10 @@ def _spawn(settings: Settings) -> subprocess.Popen:
     for name in SECRETS:                  # a server's tokens, which would make a server of the service
         env.pop(name, None)
         env.pop(f"{name}_FILE", None)
+    for attr, var, _, _ in SETTINGS:             # a flag of this command is a variable of its service
+        if attr in settings.explicit and attr not in ("home", "url"):
+            value = getattr(settings, attr)
+            env[var] = os.pathsep.join(value) if isinstance(value, list) else str(value)
     if settings.models:
         env["CORTEX_MEMORY_MODELS"] = settings.models
     # Neither run in the command's folder, a project's, nor reading its modules: -P keeps the

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-import support  # noqa: F401 — the import path
+import support  # the import path, first
 
 from cortex_memory import cli, push
 from cortex_memory import client as client_module
@@ -201,6 +201,53 @@ class CommandTest(ServerCase):
         with mock.patch.object(push, "resolve", side_effect=SourceError("git cannot list the files of /x")):
             code, _, err = self.run_cli("index", CORTEX_MEMORY_URL="http://127.0.0.1:9", CORTEX_MEMORY_TOKEN="r")
         self.assertEqual((code, err), (1, "cortex-memory: git cannot list the files of /x\n"))
+
+
+class StopTest(unittest.TestCase):
+    def test_it_returns_once_the_service_left_and_says_when_it_does_not(self):
+        record = {"pid": 4242, "instance": "one"}
+        for left in (None, {"pid": 4343, "instance": "two"}):
+            with self.subTest(left=left), mock.patch.multiple(
+                    client_module, _record=mock.Mock(side_effect=[record, record, record, left]), _answers=mock.DEFAULT,
+                    _alive=mock.Mock(return_value=True), time=mock.Mock(time=mock.Mock(return_value=0.0))), \
+                    mock.patch.object(client_module.os, "kill") as kill:
+                self.assertTrue(client_module.stop(load({})))
+                self.assertEqual(client_module._record.call_count, 4)
+            kill.assert_called_once_with(4242, client_module.signal.SIGTERM)
+        with mock.patch.multiple(client_module, _record=mock.Mock(return_value=record), _answers=mock.DEFAULT,
+                                 _alive=mock.Mock(return_value=True), STOP_TIMEOUT=0.05), \
+                mock.patch.object(client_module.os, "kill"), self.assertRaisesRegex(ClientError, "4242, did not stop"):
+            client_module.stop(load({}))
+
+
+@support.requires_service
+class RelayTest(unittest.TestCase):
+    """What the relay does of a request that fails, its service and the SDK's server being the test's."""
+
+    def ask(self, url, *answers):
+        """The status tool's answer, and how many times the relay joined and asked."""
+        import asyncio
+
+        from cortex_memory import relay
+        service, tools = mock.Mock(), {}
+        service.request.side_effect = answers
+        server = mock.Mock()
+        server.tool.side_effect = lambda **_: lambda work: tools.setdefault(work.__name__, work)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(relay, "connect", return_value=service) as joined, \
+                mock.patch("mcp.server.mcpserver.MCPServer", return_value=server):
+            relay.run(load({"CORTEX_MEMORY_HOME": folder, "CORTEX_MEMORY_URL": url}), Path(folder))
+            try:
+                said = asyncio.run(tools["status"]())
+            except Exception as error:
+                said = str(error)
+        return said, joined.call_count, service.request.call_count
+
+    def test_it_joins_again_a_local_service_that_is_gone_and_asks_no_other_twice(self):
+        gone, slow = ClientError(0, "no answer"), ClientError(client_module.TIMEOUT, "too slow")
+        self.assertEqual(self.ask("", gone, {"model": "m"}), ({"model": "m"}, 2, 2))
+        self.assertEqual(self.ask("", slow), ("too slow", 1, 1))
+        self.assertEqual(self.ask("", ClientError(400, "refused")), ("refused", 1, 1))
+        self.assertEqual(self.ask("https://memory.example", gone), ("no answer", 1, 1))
 
 
 if __name__ == "__main__":

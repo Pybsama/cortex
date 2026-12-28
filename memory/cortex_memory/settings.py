@@ -10,15 +10,15 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence
 
 from .sources import cortex_home
 from .transport import address, header_secret
 
-DEFAULT_MODEL = "intfloat/multilingual-e5-large"
+DEFAULT_MODEL = "ibm-granite/granite-embedding-97m-multilingual-r2"
 DEFAULT_WINDOW = 512
-#: Hybrid's default awaits the maintainer's decision (docs/memory/bench.md): BM25 with its French
-#: stemmer measured best. ``off`` searches the dense vectors alone.
+#: Hybrid is on (docs/memory/bench.md): the default model passes the bench's gate only with BM25,
+#: and its French stemmer measured best. ``off`` searches the dense vectors alone.
 DEFAULT_SPARSE = "bm25-fr"
 SPARSE_CHOICES = {"bm25-fr": "french", "bm25-en": "english", "off": None}
 EMBEDDERS = ("local", "openai-compatible")
@@ -42,13 +42,17 @@ SETTINGS = (
     ("embedder_url", "CORTEX_MEMORY_EMBEDDER_URL", "--embedder-url", "the external embedder's endpoint"),
     ("embedder_model", "CORTEX_MEMORY_EMBEDDER_MODEL", "--embedder-model", f"the model (local default: {DEFAULT_MODEL})"),
     ("embedder_window", "CORTEX_MEMORY_EMBEDDER_WINDOW", "--embedder-window", "the model's window in tokens"),
+    ("embedder_query_prefix", "CORTEX_MEMORY_EMBEDDER_QUERY_PREFIX", "--embedder-query-prefix", "what the external embedder's model reads before a question"),
+    ("embedder_document_prefix", "CORTEX_MEMORY_EMBEDDER_DOCUMENT_PREFIX", "--embedder-document-prefix", "what the external embedder's model reads before a document"),
+    ("embedder_timeout", "CORTEX_MEMORY_EMBEDDER_TIMEOUT", "--embedder-timeout", "seconds the external embedder has to answer a request (default: 60)"),
     ("embedder_key_env", "CORTEX_MEMORY_EMBEDDER_KEY_ENV", "--embedder-key-env", "the variable holding the external embedder's key"),
     ("sparse", "CORTEX_MEMORY_SPARSE", "--sparse", "hybrid search: bm25-fr (the default), bm25-en, or off"),
     ("models", "CORTEX_MEMORY_MODELS", "--models", "a folder of models, for a machine with no network"),
     ("qdrant_url", "CORTEX_MEMORY_QDRANT_URL", "--qdrant-url", "a qdrant server behind the service"),
     ("qdrant_key_env", "CORTEX_MEMORY_QDRANT_KEY_ENV", "--qdrant-key-env", "the variable holding the qdrant server's key"),
 )
-EMBEDDER_SETTINGS = ("embedder", "embedder_url", "embedder_model", "embedder_window", "embedder_key_env", "sparse")
+EMBEDDER_SETTINGS = ("embedder", "embedder_url", "embedder_model", "embedder_window", "embedder_query_prefix",
+                     "embedder_document_prefix", "embedder_timeout", "embedder_key_env", "sparse")
 SECRETS = ("CORTEX_MEMORY_TOKEN", "CORTEX_MEMORY_INDEX_TOKEN")
 
 
@@ -63,6 +67,9 @@ class Settings:
     embedder_url: str = ""
     embedder_model: str = ""
     embedder_window: int = 0
+    embedder_query_prefix: str = ""
+    embedder_document_prefix: str = ""
+    embedder_timeout: float = 60.0
     embedder_key_env: str = ""
     sparse: str = DEFAULT_SPARSE
     models: str = ""
@@ -141,6 +148,13 @@ def load(environ: Mapping[str, str] = os.environ, flags: Optional[Mapping[str, o
         raise SettingsError(f"CORTEX_MEMORY_EMBEDDER_WINDOW is a number of tokens, not {window!r}") from None
     if window < 0:
         raise SettingsError(f"CORTEX_MEMORY_EMBEDDER_WINDOW is a positive number of tokens, not {window}")
+    timeout = raw.get("embedder_timeout", 60.0)
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        raise SettingsError(f"CORTEX_MEMORY_EMBEDDER_TIMEOUT is a number of seconds, not {timeout!r}") from None
+    if not 0 < timeout < float("inf"):
+        raise SettingsError(f"CORTEX_MEMORY_EMBEDDER_TIMEOUT is a positive number of seconds, not {timeout:g}")
     testing = bool(environ.get("CORTEX_MEMORY_TESTING"))
     embedder = str(raw.get("embedder", "local"))
     if embedder not in EMBEDDERS and not (testing and embedder == TESTING_EMBEDDER):
@@ -155,6 +169,8 @@ def load(environ: Mapping[str, str] = os.environ, flags: Optional[Mapping[str, o
         home=home, docs=listed("docs"), sources=listed("sources") or [], ref=str(raw.get("ref", "")),
         url=url, embedder=embedder, embedder_url=_address(raw, "embedder_url", "CORTEX_MEMORY_EMBEDDER_URL"),
         embedder_model=str(raw.get("embedder_model", "")), embedder_window=window,
+        embedder_query_prefix=str(raw.get("embedder_query_prefix", "")),
+        embedder_document_prefix=str(raw.get("embedder_document_prefix", "")), embedder_timeout=timeout,
         embedder_key_env=str(raw.get("embedder_key_env", "")), sparse=sparse,
         models=models, qdrant_url=_address(raw, "qdrant_url", "CORTEX_MEMORY_QDRANT_URL"),
         qdrant_key_env=str(raw.get("qdrant_key_env", "")),
@@ -167,6 +183,18 @@ def client_embedder_settings(settings: Settings) -> Sequence[str]:
     """The embedder settings a client of a server sets: refused, since the server's model is the one."""
     names = {attr: env for attr, env, _, _ in SETTINGS}
     return [names[a] for a in EMBEDDER_SETTINGS if a in settings.explicit]
+
+
+def model_settings(settings: Settings) -> Dict[str, str]:
+    """What decides a service's vectors, and where they are: the service records it, and a later command
+    compares its own. A default given by its name is the default."""
+    found = {attr: str(getattr(settings, attr) or "") for attr in (*EMBEDDER_SETTINGS, "qdrant_url")
+             if attr not in ("embedder_timeout", "embedder_key_env")}
+    if settings.embedder == "local":
+        found["embedder_model"] = found["embedder_model"] or DEFAULT_MODEL
+    if settings.embedder == "openai-compatible" or found["embedder_model"] == DEFAULT_MODEL:
+        found["embedder_window"] = found["embedder_window"] or str(DEFAULT_WINDOW)
+    return found
 
 
 def with_home(settings: Settings, home: Path) -> Settings:

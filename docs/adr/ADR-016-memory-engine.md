@@ -395,3 +395,74 @@ The qdrant backend in its three modes; fastembed, dense and sparse; the OpenAI-c
 - [fastembed](https://github.com/qdrant/fastembed) — ONNX embedders, dense and sparse
 - [ADR-003](ADR-003-persistence-state-layer.md), [ADR-007](ADR-007-cortex-core.md), [ADR-008](ADR-008-cortex-binary.md), [ADR-009](ADR-009-release-cycle.md)
 - [docs/process/adr-implementation.md §10](../process/adr-implementation.md#10-size-and-review-budget) — the size and the budget
+
+## 9. Amendments
+
+### 2026-12-27 — a second bench, another default model
+
+The four phases were written and their reviews had not begun. The maintainer asked for a bench beyond fastembed's own list, then decided with its numbers, which [the bench](../memory/bench.md) records.
+
+- **The default model is `ibm-granite/granite-embedding-97m-multilingual-r2`** (384 dimensions, 0.4 GB), with BM25's French stemmer (§3.6). The choice is no longer held to the multilingual models fastembed serves: a model outside its list is declared to it from its ONNX files, still on the CPU and with no PyTorch. `MongoDB/voyage-4-nano` and `hotchpotch/bekko-embedding-v1-a8m` join the local models the same way; the first four stay.
+- **A model declared this way is pinned** to a commit of its repository, and downloaded into a folder that names it. Another commit is another entry. `fastembed` is required below 0.10: a minor may load or pool a model otherwise, and move its vectors.
+- **Hybrid is on** (§3.6): granite passes the gate of §3.9 on the gold set only with BM25.
+- **A choice among many is confirmed on questions it was not made on** (§3.9). `memory/bench/holdout.jsonl` holds 128 of them. They confirm or refuse a choice; they never make one.
+- **The confirmation did not pass, and the maintainer kept granite.** The rule set beforehand asked granite − e5-large, on those questions, for a mean above 0 and a lower bound above −0.05; it is −0.020 [−0.053, +0.012]. Granite passes the gate of §3.9 there, and over both sets the bench separates neither from the other: +0.014 [−0.010, +0.037]. Granite is the default for its speed and its size, and because a company maintains it, where an individual publishes bekko. It is to be judged in use; the other models stay one setting away.
+- **Changing the model is one setting and `cortex-memory stop`** (§3.8), a new command: a running service keeps its model, a command whose settings differ says so, and an IDE's relay joins the next service.
+- **An embedder with no tokenizer estimates** a token per five letters of a word, per digit and per sign, and keeps a quarter of its window spare (§3.4 said four characters a token, which passed the window of several models). A text the endpoint still refuses is sent again, cut, and the service's log says so.
+- **An external embedder is given its model's prefixes and a timeout** (§3.6, §3.8): `CORTEX_MEMORY_EMBEDDER_QUERY_PREFIX`, `CORTEX_MEMORY_EMBEDDER_DOCUMENT_PREFIX` and `CORTEX_MEMORY_EMBEDDER_TIMEOUT`, 60 seconds by default. The documents' prefix is part of the model's id, since it changes the vectors stored. Requests follow the endpoint's pace, and a busy one is asked again.
+- **§3.4 misread fastembed**: it truncates the two `paraphrase-multilingual` models at 128 tokens by its own configuration, not at 512. The engine sets the truncation to the window it is given, as phase 3 measured.
+
+### 2026-12-27 — changing model, and what is left open
+
+Two models' vectors cannot be compared, whatever the interface: each has its own space and its own dimension, and cuts chunks by its own tokens. A new model therefore embeds every text again. What can change is who waits for it. #431 takes two points, for 1.12.0:
+
+- **Index in the background.** Today a search re-reads the checkouts first (§3.8), so the one that follows a change of model waits for the whole index — longer than the client does, on a large workspace. The previous model is to answer until the new collection is full, and BM25 alone during a first index.
+- **Read vectors back from a store.** `VectorStore.points` gives payloads only. With the vectors too, another backend is filled from the first one, with no embedding.
+
+Left open, with no release:
+
+- **What a model's collection costs once it is no longer used.** Embedded qdrant loads every collection of its folder into memory when it opens. Measured on 8,700 chunks, with vectors made up at each model's dimension:
+
+  | Collection | Disk | Memory, on opening | Opening |
+  |---|---|---|---|
+  | granite, 384 dimensions | 68 MB | 325 MB | 1.2 s |
+  | e5-large, 1,024 | 108 MB | 636 MB | 2.1 s |
+  | voyage-4-nano, 2,048 | 187 MB | 1,130 MB | 3.4 s |
+  | the three, in one folder | 364 MB | 1,464 MB | 5.0 s |
+
+  `index --drop-stale` frees it, and going back then embeds everything again. One folder per model would leave the disk as the only cost.
+- **A family that shares one space.** Voyage says its four Voyage 4 models do: the large one, through its API, could index what voyage-4-nano searches locally. It sends the indexed text out, and neither the claim nor the quality was tested here.
+- **An adapter from one space to another** is set aside: the documents stay encoded by the old model, so most of what the new one brings is lost.
+- **BM25's English stemmer** did better than the French one with granite on the held-out questions, not clearly over both sets ([the bench](../memory/bench.md)). To look at again in use.
+- **The cut** (§3.7) is weak with granite as with e5: #39 sets it.
+
+### 2026-12-28 — the first review of the code
+
+The first review pass on the five pull requests found the text above silent, or wrong, on the points below. The maintainer decided the first two on 2026-12-27.
+
+- **The answers level is run with #39** (§3.9, §4 phase 1), not once in phase 1. It needs a paid endpoint, and no choice of this record waits for it: the default model, hybrid and the gate are decided by retrieval. #39 sets the cut, which only answers can judge. The harness, its rubric and its tests ship here.
+- **The budget** is 140 commits, and three review passes on the code beside the three spent on the text.
+- **What a developer's own files are** (§3.4): beside those in no repository, the cascade's files that a repository ignores — a `project-context.md`, an ignored `agents/`. They are a local source at that repository's root. A symbolic link inside a source is never followed: it may lead out of the repository.
+- **A project's repository names no folder out of the project** (§3.4): neither by a link it tracks — `agents`, `cortex` —, nor by a `cortex.toml` or a `cortex.local.toml` it tracks. A clone would choose what is read on the machine, and pushed from it. What git does not track is the developer's, and leads anywhere; Cortex's store is followed always.
+- **A copy of the spec in a project** (`mode = "copy"`) is the source `cortex-spec@<version>`, apart from the source whose folder holds it and from the copies of other projects: it may have been changed there. It is never pushed; a push sends that version from Cortex's store, or says that the store has none (§3.4).
+- **A remote's query and fragment are dropped** with its credentials. A URL whose password holds a `/` as it is cannot be told from its path: the source is then local (§3.4).
+- **Git runs nothing that a repository's files name** (§3.4): a clone can hold a bare repository whose configuration names a command, and git reads it. The engine asks git only of the nearest folder that holds a `.git`, with `core.fsmonitor` off.
+- **A source that cannot be read keeps what the index had of it** (§3.4): one of its files does not open, or git refuses its repository — another user's, a broken configuration. `index` names it and reads the others; a search that names it is refused, with the reason. It is never read as a plain folder, where the files git ignores would be indexed.
+- **The docs roots a local `index` is given hold until the next** (§3.4): a search that re-reads the checkout uses them. Those of the environment that started the service are never used.
+- **A push compares classes too, and waits** (§3.4): a section whose class changed is sent like one whose text did, and a pusher answered `409` by a push still running waits for it, then starts from what it leaves. The ref's commit is asked of the remote, not fetched: every fetch in a checkout, an IDE's too, writes the same `FETCH_HEAD`, where another branch's commit could be read.
+- **`index --drop-stale` keeps to what this machine recorded when the store is a qdrant server** (§3.4, §3.8): the checkouts whose folder is gone. Specs, sources it never recorded and other models' collections may be another machine's. A drop asked while an index or a push holds the store waits 10 seconds for it — not at all for a push of the source to drop —, then is refused with `409`, and drops nothing. Locally, it asks each project recorded which spec it reads now: the others go.
+- **Joining the service asks it nothing of the store** (§3.8): `GET /v1/status?brief=1` answers while an index runs. A service that is there and does not answer in 5 seconds keeps its `service.json`, and the command names its process; only one whose process is gone, or that answers as another, is stale.
+- **The service a command starts runs nothing of the project**: its working directory is the data folder, Python's `-P` keeps the project's modules out, the project's folders are taken off its `PYTHONPATH`, and it is given no server's token (§3.8).
+- **A secret goes to one place and into no message** (§3.6, §3.8): no redirect is followed, no proxy stands before the loopback — for the service, an embedder, a judge or qdrant —, a URL that names no host, or holds credentials or a query, is refused, and an error never shows a key, a token or what a library says of a request that held one.
+- **The search tool's parameter is `classes`**, not `class`, a reserved word of Python (§3.8). A source that cannot be read is answered `400` with its name, a store or an embedder that fails `502`, a model that did not load included, and an agent reads the same reason.
+- **The tag alone chooses the index** (§3.10): `X.Y.Z` goes to PyPI, any other tag to TestPyPI, whatever the release's pre-release box says. A release builds only the distributions it moves, and a candidate requires exactly the core it moves with. An image is pushed by its digest, attested, then tagged, its whole tag last: a run cut short is run again. A tag with no attestation is refused, never attested for another, and a registry that does not say whether the tag is there stops the run.
+- **A guard run started by hand is not read** (§3.10): the publication reads the run the release started. After one cancelled or failed, that run's jobs are run again, then the publication's.
+- **Two builds of one wheel are compared but for `WHEEL`** (§3.10), which names the tool that built it, and both distributions pin `setuptools`: a new one changes no published wheel.
+- **The image is built before it is published** (§3.8): on a pull request that changes it, for both architectures, its model read offline on `linux/amd64`.
+
+### 2026-12-28 — the second review of the code
+
+- **The budget** is 150 commits, decided by the maintainer that day.
+- **A link is asked of the repository that holds it** (§3.4), not of the project's alone: a link that a nested repository, a submodule or a clone tracks names no folder out of the project either. A path is followed link by link, as the system opens it, and the link found is compared with those git tracks, never its name: a disk may open one by another case, another form of an accent, or a short name of Windows. A repository git refuses says nothing of its links: they lead nowhere.
+- **Git is never a program of the project** (§3.4): Windows looks for a command in the current folder first, where a clone can hold a `git.exe`. The engine asks Windows not to.
+- **The service's `PYTHONPATH` holds no folder of the project outside git either** (§3.8): the folders of the workspace a command runs in are taken off it, and those relative to where it runs; the engine's own are kept.

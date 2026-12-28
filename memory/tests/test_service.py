@@ -175,6 +175,41 @@ if "serve" in sys.orig_argv:
         settings = load({"CORTEX_MEMORY_HOME": "data", "CORTEX_MEMORY_MODELS": "models"})
         self.assertEqual((settings.home, settings.models), (Path.cwd() / "data", str(Path.cwd() / "models")))
 
+    def test_a_command_s_flags_reach_the_service_it_starts(self):
+        self.run_cli("--embedder-window", "64", "--sparse", "off", "index")
+        self.assertEqual(self.status()["model"], "test:hashed-trigrams-64-w64", "the window given as a flag")
+
+    def test_another_model_is_announced_then_served_after_a_stop(self):
+        first = self.status()
+        other = self.run_cli("--embedder-window", "64", "status", "--json")
+        self.assertEqual(json.loads(other.stdout)["instance"], first["instance"], "never replaced unasked")
+        self.assertIn("CORTEX_MEMORY_EMBEDDER_WINDOW", other.stderr)
+        self.assertIn("cortex-memory stop", other.stderr)
+        self.assertEqual(self.run_cli("status").stderr, "", "the same settings: nothing to say")
+        self.assertIn("stopped", self.run_cli("stop").stdout)
+        self.assertIn("no local service", self.run_cli("stop").stdout)
+        after = self.run_cli("--embedder-window", "64", "index")
+        self.assertEqual(after.stderr, "")
+        served = json.loads(self.run_cli("--embedder-window", "64", "status", "--json").stdout)["model"]
+        self.assertEqual((first["model"], served), ("test:hashed-trigrams-64-w128", "test:hashed-trigrams-64-w64"))
+
+    def test_stop_signals_no_process_but_a_service_that_answers(self):
+        self.home.mkdir(parents=True)
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            write(self.home, {"service.json": json.dumps({"pid": other.pid, "port": free_port(), "token": "x",
+                                                          "instance": "gone"})})
+            self.assertIn("no local service", self.run_cli("stop").stdout)
+            self.assertIsNone(other.poll(), "a process that took the service's number was stopped")
+        finally:
+            (self.home / "service.json").unlink()
+            other.kill()
+            other.wait()
+        self.env["CORTEX_MEMORY_URL"] = f"http://127.0.0.1:{free_port()}"
+        refused = self.run_cli("stop", check=False)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("names a server", refused.stderr)
+
     def test_a_record_whose_process_is_gone_is_replaced(self):
         self.home.mkdir(parents=True)
         dead = subprocess.Popen(["true"] if os.name != "nt" else ["cmd", "/c", "exit"])
@@ -264,6 +299,15 @@ if "serve" in sys.orig_argv:
                 out.append(line)
                 if line.strip():
                     replies.append(json.loads(line))
+            self.run_cli("stop")                                         # the IDE stays: its relay starts another
+            relay.stdin.write(json.dumps(dict(messages[2], id=4)) + "\n")
+            relay.stdin.flush()
+            while not any(r.get("id") == 4 for r in replies):
+                line = relay.stdout.readline()
+                if not line:
+                    break
+                if line.strip():
+                    replies.append(json.loads(line))
         finally:
             relay.stdin.close()
             try:
@@ -276,12 +320,18 @@ if "serve" in sys.orig_argv:
         answer = next((r for r in replies if r.get("id") == 2), None)
         self.assertIsNotNone(answer, "".join(out) + err)
         self.assertNotIn("error", answer, err)
-        payload = answer["result"].get("structuredContent") or json.loads(answer["result"]["content"][0]["text"])
-        payload = payload.get("result", payload)
-        self.assertEqual(payload["instance"], instance, payload)
+        self.assertEqual(self.payload(answer)["instance"], instance)
         failed = next(r for r in replies if r.get("id") == 3)
         self.assertIn("cortex-memory.toml: ", failed["result"]["content"][0]["text"])
-        self.assertEqual(self.record()["instance"], instance)
+        again = next((r for r in replies if r.get("id") == 4), None)
+        self.assertIsNotNone(again, err)
+        self.assertNotIn("error", again, err)
+        self.assertNotEqual(self.payload(again)["instance"], instance)
+        self.assertEqual(self.payload(again)["instance"], self.record()["instance"])
+
+    def payload(self, answer):
+        found = answer["result"].get("structuredContent") or json.loads(answer["result"]["content"][0]["text"])
+        return found.get("result", found)
 
 
 @requires_service
