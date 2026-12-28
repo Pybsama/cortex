@@ -198,6 +198,8 @@ def table(results: Sequence[dict], reference: Mapping[str, dict]) -> str:
             if max(now / then, then / now) >= TIME_MOVE:
                 notes.append(f"**{r['model']}, {what}: × {now:.2f} the default's time, recorded at × {then:.2f}.**")
     asked = {r["questions"] for r in results}
+    if asked != {"gold.jsonl"}:                             # their numbers confirm a choice, and are not followed
+        notes = ["The held-out questions have no recorded number to compare with."]
     lines += ["", f"Questions: {', '.join(sorted(asked))}. Recall@10; the times are told against the default "
               "model's, on the same machine.", ""]
     lines += [f"- {n}" for n in notes] or ["Nothing moved since the numbers recorded."]

@@ -216,6 +216,9 @@ class TableTest(unittest.TestCase):
         self.assertIn("× 7.00 the default's time, recorded at × 4.00", text)
         self.assertNotIn("other, dense", text)
         self.assertIn("no number recorded", follow.table([result("new")], held))
+        text = follow.table([result(DEFAULT_MODEL, questions="holdout.jsonl")], {})
+        self.assertIn("held-out questions have no recorded number", text)
+        self.assertNotIn("recorded yet", text)
 
     def test_a_row_reads_each_setup_and_bucket_in_its_column(self):
         def row(model, base, gates):
@@ -288,7 +291,9 @@ class TableTest(unittest.TestCase):
 class WorkflowTest(unittest.TestCase):
     def test_no_input_is_written_into_a_script(self):
         text = (ROOT / ".github" / "workflows" / "memory-bench.yml").read_text(encoding="utf-8")
-        for script in re.findall(r"run: \|\n((?: {10,}.*\n)+)", text):
+        scripts = re.findall(r"^( *)(- )?run:(.*\n(?:\1(?(2)  ) +\S.*\n|\s*\n)*)", text, re.M)
+        self.assertEqual(len(scripts), len(re.findall(r"\brun:", text)), "every script is read")
+        for _, _, script in scripts:
             self.assertNotIn("${{", script)
 
 
