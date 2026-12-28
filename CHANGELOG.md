@@ -11,6 +11,16 @@ release note under [`changelog/`](changelog/).
 - **`cortex validate` skips paths in URLs and in fenced code inside blockquotes** ([#439](https://github.com/xod-labs/cortex/issues/439)). A query, fragment or quoted example could trigger `REFERENCE_NOT_FOUND` and fail `--strict`.
 - **`cortex sync` keeps `cortex.local.toml` readable** ([#439](https://github.com/xod-labs/cortex/issues/439)). Recording the theme no longer splits a folder name or a comment at a Unicode line separator. The final file is checked before it is written.
 
+## [1.11.0] - 2026-12-28 — There Was a Point to This Story _(Released)_
+[Full notes](changelog/1.11.0.md)
+
+### Added
+- **The memory engine: search a project's spec, team's layers, services and docs by meaning** ([ADR-016](docs/adr/ADR-016-memory-engine.md), [#38](https://github.com/xod-labs/cortex/issues/38)). `cortex-memory` is a component of its own, installed apart, on Python 3.11 or later — `uvx --from xodlabs-cortex-memory cortex-memory`: `index`, `search`, `status`, `stop`, and `mcp`, which gives an IDE's agent the search. One service a machine holds the index and the model, in Cortex's data folder. By default no text leaves the machine: the model, IBM's `granite-embedding-97m-multilingual-r2`, runs on the CPU, beside BM25. Six other models, or an OpenAI-compatible endpoint, are a setting away. The `cortex` binary does not change. [How to use it](docs/memory/README.md).
+- **A team's server, `ghcr.io/xod-labs/cortex-memory`** ([ADR-016](docs/adr/ADR-016-memory-engine.md) §3.8, [#38](https://github.com/xod-labs/cortex/issues/38)). A machine pushes committed text only, read from the commit: neither an uncommitted change nor an ignored file reaches the server. One token searches, another pushes, and the server refuses to listen to the network without them.
+- **Two distributions on PyPI, `xodlabs-cortex-core` and `xodlabs-cortex-memory`, both 0.1.0** ([ADR-016](docs/adr/ADR-016-memory-engine.md) §3.10, [#38](https://github.com/xod-labs/cortex/issues/38)), published with the image once a release's guard passed, each attested; a pre-release goes to TestPyPI. The release gate refuses a release that changes a distribution's files and not its version.
+- **`cortex_core.vectors`: two interfaces, `VectorStore` and `Embedder`** ([ADR-016](docs/adr/ADR-016-memory-engine.md) §3.1, [#38](https://github.com/xod-labs/cortex/issues/38)), on the standard library alone, with a store in memory and the suite of tests any other store passes.
+- **A bench that chooses the engine's models** ([docs/memory/bench.md](docs/memory/bench.md), [#38](https://github.com/xod-labs/cortex/issues/38)): questions in French and English with the sections that answer them, some that nothing answers, and others held out to confirm a choice. The tables, and what each decided, are in the repository.
+
 ## [1.10.0] - 2026-11-28 — Resistance Is Useless _(Released)_
 [Full notes](changelog/1.10.0.md)
 
