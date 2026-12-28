@@ -19,6 +19,19 @@ ticked or not, and PyPI never takes a version twice. Any other tag goes to TestP
 Wheels and the image are attested, and never attached to the release. A failed publication burns
 nothing: run the workflow again on the same tag, and it skips what is already there.
 
+## The image's base
+
+The image starts from Python's, named by its digest in `memory/Dockerfile`: what a pull request tests is
+what a release publishes. Nothing moves that digest by itself, Debian's security fixes included. **Take
+the newest one with each version of the component**, and in between for a flaw that touches the image:
+
+```bash
+docker buildx imagetools inspect python:3.12-slim-trixie | grep -m1 Digest
+```
+
+Write it after the `@` of `PYTHON`, with the Python version it holds before it. The Dockerfile is one of
+the component's files: a new base is published with a new version of the component.
+
 ## Before the first publication
 
 These steps are taken in the services' settings, never in the repository. Each is a maintainer's

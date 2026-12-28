@@ -355,6 +355,13 @@ class WorkflowTest(unittest.TestCase):
         stage, = [s for s in dockerfile.split("\nFROM ") if "build_embedder(load())" in s]
         self.assertTrue(stage.startswith("--platform=$BUILDPLATFORM "), stage.splitlines()[0])
 
+    def test_the_image_s_base_is_named_by_its_digest(self):
+        dockerfile = (Path(__file__).resolve().parents[4] / "memory" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(dockerfile, r"(?m)^ARG PYTHON=python:3\.12\.\d+-slim-trixie@sha256:[0-9a-f]{64}$")
+        bases = re.findall(r"(?m)^FROM (?:--platform=\S+ )?(\S+)", dockerfile)
+        self.assertEqual(set(bases), {"$PYTHON"})
+        self.assertNotIn("# syntax=", dockerfile)             # another image, which the build would run
+
     def test_the_image_s_job_runs_when_a_version_moved(self):
         self.assertTrue(self.text.split("\n  image:\n")[1].startswith(
             "    name: image\n    needs: [build, publish]\n    if: needs.build.outputs.image == 'true'\n"))

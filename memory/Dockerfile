@@ -1,13 +1,14 @@
-# syntax=docker/dockerfile:1
 # The memory engine's image (ADR-016 §3.8): `cortex-memory serve`, its data on the /data volume,
 # the default model inside. Built from the repository's root:
 #
 #   docker build -f memory/Dockerfile -t cortex-memory .
 #
 # It installs its dependencies from image.lock, versions and hashes pinned, then the core and the
-# component from this tree, without resolving anything again.
+# component from this tree, without resolving anything again. Its base is named by its digest, which
+# is what a build reads; a new one is taken with each version (docs/memory/publishing.md).
+ARG PYTHON=python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim AS wheels
+FROM --platform=$BUILDPLATFORM $PYTHON AS wheels
 WORKDIR /src
 COPY core/ core/
 COPY memory/ memory/
@@ -15,7 +16,7 @@ RUN python -m pip wheel --no-cache-dir --no-deps --wheel-dir /wheels ./core ./me
 
 # The model's files are the same on every platform: they are fetched, and loaded once, by the
 # machine that builds — never by an emulated one, where loading a model can crash.
-FROM --platform=$BUILDPLATFORM python:3.12-slim AS model
+FROM --platform=$BUILDPLATFORM $PYTHON AS model
 # BAKE_MODEL=0 builds an image without the model, for the image's own tests in CI.
 ARG BAKE_MODEL=1
 COPY memory/image.lock /tmp/image.lock
@@ -28,7 +29,7 @@ RUN mkdir -p /opt/models \
             python -c "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load; build_embedder(load())"; \
        fi
 
-FROM python:3.12-slim
+FROM $PYTHON
 ENV CORTEX_MEMORY_HOME=/data \
     CORTEX_MEMORY_MODELS=/opt/models \
     PYTHONUNBUFFERED=1 \
