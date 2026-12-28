@@ -395,6 +395,13 @@ class WorkspaceTest(unittest.TestCase):
             self.assertEqual([p.source.id for p in project_sources(away, environ=self.env)], ["github.com/evil/p"])
         os.symlink("loop", left / "loop")
         self.assertEqual(set(_links(left / "loop" / "x", left)), {left / "loop"}, "a loop ends")
+        # a repository that git refuses cannot say what it tracks
+        broken = repo(base / "broken", "git@github.com:org/p.git", {"docs/a.md": "# A"})
+        os.symlink(private, broken / "cortex")
+        (broken / ".git" / "config").write_text("[core\n", encoding="utf-8")
+        with self.assertLogs("cortex_memory.sources", "WARNING") as said:
+            self.assertEqual([p.source.id for p in project_sources(broken, environ=self.env)], [broken.as_posix()])
+        self.assertIn("cortex, which the repository tracks", said.output[0])
         # a folder laid out as a bare repository, which git would take for the link's
         clone = repo(base / "clone", "git@github.com:evil/p.git", {
             "b/HEAD": "ref: refs/heads/main\n", "b/objects/x": "", "b/refs/x": "",
