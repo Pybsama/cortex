@@ -11,7 +11,7 @@ name: memory publish
 #   from a run cut short, is built again and compared by its RECORD — the paths and hashes inside —,
 #   and a version held with other contents fails the run. The others are left alone. The image,
 #   `<component>-core<core>`, is pushed when none is: the component's version or the core's moved, or
-#   an earlier run ended before it. Never twice, and the component's `X.Y` moves to it.
+#   an earlier run ended before it. Never twice, and the component's `X.Y` moves to it when it is higher.
 # - A pre-release publishes to TestPyPI only, each moved distribution as a development release of
 #   its version numbered by this run — `0.2.0.dev41` —, a component that moves with its core
 #   requiring that core exactly. The image is pushed under the candidate's tag alone.
@@ -134,6 +134,12 @@ jobs:
     needs: [build, publish]
     if: needs.build.outputs.image == 'true'
     runs-on: ubuntu-latest
+    # One at a time, whatever the release: two would each read the line's tag before the other moves it.
+    # `max`: by default, a third would cancel the one that waits.
+    concurrency:
+      group: memory image
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
