@@ -4,11 +4,15 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from cortex_core.references import _line_number  # noqa: E402
+from cortex_core.resolver import _CHARACTER_LINK  # noqa: E402
+from cortex_core.validate import extract_field  # noqa: E402
 from cortex_core.workspace import service_index, services  # noqa: E402
 
 
@@ -41,6 +45,31 @@ class WorkspaceTests(unittest.TestCase):
                          "- `@api` — `svc-a/` — Main API (active)\n"
                          "- `@web` — `svc-b/` — Web application\n"
                          "- `@batch` — `tools/batch/` — Nightly batch")
+
+    def test_an_overview_is_read_once_through_and_no_further_than_its_limit(self):
+        # A comment started again and again, never closed: read to the end from each, 1 MB took a quarter of an hour.
+        root = self.workspace()
+        (root / "svc-a" / "project-overview.md").write_text("<!--@alias:x" * 90_000 + "\n# Main API\n", encoding="utf-8")
+        with (root / "svc-b" / "project-overview.md").open("ab") as fh:
+            fh.truncate(1 << 31)                                              # 2 GB, that the disk does not hold
+        began = time.monotonic()
+        index = service_index(root)
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertIn("- `@svc-a` — `svc-a/`\n- `@web` — `svc-b/` — Web application\n", index)
+
+    def test_what_a_project_writes_is_read_in_the_time_of_its_length(self):
+        for name, read in (("a character's link", lambda: _CHARACTER_LINK.search("| x | " + "[📄](" * 60_000)),
+                           ("a header's value", lambda: extract_field(f"<!-- OVERLAY\nBase:{' ' * 200_000}x\n-->", "Base")),
+                           ("a reference's line numbers", lambda: _line_number("docs/a.md" + ":1" * 200_000 + "x"))):
+            with self.subTest(name):
+                began = time.monotonic()
+                read()
+                self.assertLess(time.monotonic() - began, 10)
+        for path, bare in (("a.md:12", "a.md"), ("a.md:1-2:3", "a.md"), ("a1:2", "a1"), ("a::2", "a:"), ("a:1:", "a:1:"),
+                           ("a-1", "a-1"), ("a", "a")):
+            self.assertEqual(path[:_line_number(path)], bare)
+        self.assertEqual(_CHARACTER_LINK.search("| x | [📄](Oolon-Colluphid.md) |").group(1), "Oolon-Colluphid.md")
+        self.assertEqual(extract_field("<!-- OVERLAY\nBase:\t roles/x.md \t\r\n-->", "Base"), "roles/x.md")
 
     def test_dependency_trees_are_not_searched(self):
         # node_modules, vendor, .venv: never a service, and the bulk of a workspace's files.

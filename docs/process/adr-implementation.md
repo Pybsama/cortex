@@ -87,6 +87,15 @@ collapses one level at a time without manual edits.
   higher one. 1.8.0 and 1.8.1 made 131 merge commits, most of them carrying each review round up the stack
   ([§10.6](#106-the-commit-budget)).
 
+- **A stack's pull requests run no macOS job.** GitHub has few macOS runners, and each pull request of
+  a stack would run the code of those below it once more. The pull request into `main` runs them all. For
+  a phase that touches what macOS does otherwise — links, case, signals —, run them on its branch:
+  `gh workflow run "cli tests" --ref <branch>`, or `core tests`, or `memory tests`.
+- **Once a stack is merged, run the three on the integration branch**, the same way, with
+  `--ref release/X.Y.Z`. The push to `release/**` runs macOS too, but not for every merge: of those that
+  follow one another within minutes, GitHub cancels the runs that wait, and the one left looks only at
+  what the last merge changed.
+
 ## 3. Issue model — four levels
 
 | Level | Object | Carries | Created |

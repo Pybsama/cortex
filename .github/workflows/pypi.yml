@@ -1,5 +1,6 @@
 # Reserves a distribution's name on PyPI (#86): a placeholder, 0.0.0, that installs nothing, so that
 # no index serves a package of that name that is not ours. Run by hand, once for each, from main.
+# `memory` is listed and was never needed: its first publication created the project (ADR-016 §9).
 # PyPI trusts this file by its name and the `pypi` environment, which a maintainer approves; the
 # name is the one its `pyproject.toml` declares, so that what is reserved is what is depended on.
 name: pypi

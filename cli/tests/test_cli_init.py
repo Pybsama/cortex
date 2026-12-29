@@ -2266,6 +2266,16 @@ class SyncedThemeTextTests(unittest.TestCase):
         again = config.with_synced_theme(f'# synced theme: old\nspec = "x"\n# synced theme: older\n', "ours")
         self.assertEqual(again, f'{self.LINE}\nspec = "x"\n')
 
+    def test_a_theme_comment_inside_a_multiline_string_is_text(self):
+        text = 'claude_entry = """first\n# synced theme: old\nsynced = text\nlast"""\n'
+        self.assertIsNone(config.synced_theme(text))
+        self.assertEqual(config.with_synced_theme(text, "ours"), f'{text}{self.LINE}\n')
+
+    def test_an_invalid_local_file_is_never_returned(self):
+        for text in ('spec = "unfinished\n', 'unknown = "value"\n'):
+            with self.subTest(text=text), self.assertRaises(config.ConfigError):
+                config.with_synced_theme(text, "ours")
+
 
 class AliasesTests(unittest.TestCase):
     """The reader of a theme's mapping table (#149): the table's form, or nothing."""

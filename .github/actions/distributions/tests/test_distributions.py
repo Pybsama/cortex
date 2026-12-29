@@ -134,6 +134,33 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(d.check(repo.root, "HEAD", "HEAD", lookup=self.held), [])
 
 
+class LeadsTest(unittest.TestCase):
+    """The line's tag, X.Y, names its highest version, whatever the order they are published in."""
+
+    @staticmethod
+    def image(tag):
+        return {"architecture": "amd64", "config": {"Labels": {"org.opencontainers.image.version": tag} if tag else None}}
+
+    def test_a_line_s_tag_moves_to_a_higher_version_alone(self):
+        for pushed, named, moves in (("0.1.3-core0.1.0", "0.1.2-core0.1.0", True), ("0.1.2-core0.1.0", "0.1.3-core0.1.0", False),
+                                     ("0.1.10-core0.1.0", "0.1.9-core0.1.0", True), ("0.1.2-core0.1.4", "0.1.2-core0.1.3", True),
+                                     ("0.1.2-core0.2.0", "0.1.3-core0.1.0", False), ("0.1.2-core0.1.0", "0.1.2-core0.1.0", False)):
+            one = self.image(named)
+            for held in (one, {"linux/amd64": one, "linux/arm64": one}):
+                with self.subTest(pushed=pushed, named=named, held=held):
+                    self.assertEqual(d.leads(pushed, json.dumps(held)), moves)
+                    with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(held))), mock.patch("builtins.print") as printed:
+                        self.assertEqual(d.main(["leads", pushed]), 0)
+                    printed.assert_called_once_with(str(moves).lower())
+
+    def test_an_image_that_does_not_say_its_version_moves_nothing(self):
+        for held in (self.image(""), self.image("0.1"), {}, {"linux/amd64": self.image("0.1.2-core0.1.0"),
+                                                            "linux/arm64": self.image("0.1.3-core0.1.0")}):
+            with self.subTest(held=held), self.assertRaises(SystemExit) as refused:
+                d.leads("0.1.3-core0.1.0", json.dumps(held))
+            self.assertNotIn(refused.exception.code, (0, None))
+
+
 class PlanTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -281,9 +308,16 @@ class WorkflowTest(unittest.TestCase):
             outputs = Path(folder) / "outputs"
             outputs.touch()
             done = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True, timeout=60,
+                                  cwd=Path(__file__).resolve().parents[4],
                                   env=dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}", GITHUB_OUTPUT=str(outputs),
+                                           RUNNER_TEMP=folder,
                                            GITHUB_REPOSITORY="o/r", **env))
             return done.returncode, done.stdout, dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+
+    def test_images_are_published_one_at_a_time_and_none_that_waits_is_cancelled(self):
+        job = self.text.split("\n  image:\n")[1].split("\n    steps:\n")[0]
+        self.assertIn("\n    concurrency:\n      group: memory image\n      cancel-in-progress: false\n"
+                      "      queue: max\n", job)
 
     def test_an_image_is_tagged_once_attested_and_never_pushed_twice(self):
         image = {"IMAGE": "ghcr.io/o/cortex-memory", "TAG": "0.1.0-core0.1.0"}
@@ -337,11 +371,23 @@ class WorkflowTest(unittest.TestCase):
                  for folder in folders.split(", ")]
         self.assertEqual(names, [dist.name for dist in d.DISTRIBUTIONS])
 
-    def test_a_candidate_s_image_takes_its_tag_alone(self):
-        for line, tags in (("0.1", ["0.1", "0.1.0-core0.1.0"]), ("", ["0.1.0-core0.1.0"])):       # the whole tag last
-            code, said, _ = self.run_step("Tags", {"docker": 'echo "$*"'}, IMAGE="i", TAG="0.1.0-core0.1.0", LINE=line,
-                                          DIGEST="sha256:abc")
-            self.assertEqual((code, said), (0, "".join(f"buildx imagetools create --tag i:{t} i@sha256:abc\n" for t in tags)))
+    def test_the_line_s_tag_goes_to_a_release_that_leads_it(self):
+        whole, created = "0.1.2-core0.1.0", "buildx imagetools create --tag i:{} i@sha256:abc"
+        described = json.dumps({platform: LeadsTest.image("0.1.{}-core0.1.0") for platform in ("linux/amd64", "linux/arm64")})
+        inspect = "test \"$*\" = 'buildx imagetools inspect i:0.1 --format {{json .Image}}'"
+        for line, named, error, tags in (
+                ("0.1", described.replace("{}", "1"), "", ["0.1", whole]),                         # the whole tag last
+                ("0.1", described.replace("{}", "3"), "", [whole]),
+                ("0.1", "", "ERROR: i:0.1: not found", ["0.1", whole]),
+                ("0.1", "", "ERROR: unexpected status from HEAD request: 503 Service Unavailable", None),
+                ("0.1", "{}", "", None),
+                ("", "", "ERROR: a candidate has no line: nothing is asked", [whole])):
+            with self.subTest(line=line, named=named, error=error):
+                code, said, _ = self.run_step("Tags", {
+                    "docker": f"{inspect} || {{ echo \"$*\"; exit 0; }}\necho '{error}' >&2\necho '{named}'\n"
+                              f"exit {int(bool(error))}"}, IMAGE="i", TAG=whole, LINE=line, DIGEST="sha256:abc")
+                self.assertEqual(code, int(tags is None), said)
+                self.assertEqual([row for row in said.splitlines() if "create" in row], [created.format(t) for t in tags or ()])
 
     def test_the_image_a_pull_request_builds_is_the_one_published(self):
         tests = (Path(__file__).resolve().parents[3] / "workflows" / "memory-tests.yml").read_text(encoding="utf-8")

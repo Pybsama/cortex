@@ -56,6 +56,12 @@ class LocalServiceTest(unittest.TestCase):
     def status(self):
         return json.loads(self.run_cli("status", "--json").stdout)
 
+    def ready(self):
+        """The service's status once its model is loaded: before, it lists no source, and names the model as set."""
+        found = {}
+        wait_until(lambda: found.update(self.status()) or found["model_state"] == "ready")
+        return found
+
     def test_eight_commands_started_at_once_join_one_service(self):
         with ThreadPoolExecutor(8) as pool:
             results = list(pool.map(lambda _: self.run_cli("status", "--json"), range(8)))
@@ -72,6 +78,7 @@ class LocalServiceTest(unittest.TestCase):
 
     def test_status_shows_the_service_its_size_and_each_source(self):
         write(self.project, {"roles/custom.md": "# Custom\n\nNo overlay header.\n"})
+        self.ready()
         self.assertIn("not indexed yet", self.run_cli("status").stdout)
         self.run_cli("index")
         out = self.run_cli("status").stdout
@@ -180,7 +187,7 @@ if "serve" in sys.orig_argv:
         self.assertEqual(self.status()["model"], "test:hashed-trigrams-64-w64", "the window given as a flag")
 
     def test_another_model_is_announced_then_served_after_a_stop(self):
-        first = self.status()
+        first = self.ready()
         other = self.run_cli("--embedder-window", "64", "status", "--json")
         self.assertEqual(json.loads(other.stdout)["instance"], first["instance"], "never replaced unasked")
         self.assertIn("CORTEX_MEMORY_EMBEDDER_WINDOW", other.stderr)

@@ -8,11 +8,12 @@ on:
   pull_request:
   merge_group:
 
-# A pull request's run is moot once its branch is pushed again: it is cancelled. On main, a release
-# branch or a line's branch, a run in progress is never cut short.
+# A pull request's run is moot once its branch is pushed again: it is cancelled. So are
+# the runs a group of the merge queue leaves behind, once the next one starts on the same ref (#450). On
+# main, a release branch or a line's branch, a run in progress is never cut short.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 permissions:
   contents: read

@@ -106,7 +106,7 @@ def extract_field(text: str, name: str) -> Optional[str]:
     for line in block:
         if key.match(line):
             value = re.sub(f"^{_SPACE}*{re.escape(name)}:{_SPACE}*", "", line, count=1)
-            return re.sub(f"{_SPACE}*$", "", value)
+            return value.rstrip(_SPACE[1:-1])
     return None
 
 

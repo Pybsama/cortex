@@ -8,12 +8,14 @@ on:
     branches: [main, "release/**", "[0-9]+.x"]     # a pull request's branch runs as a pull request, once
   pull_request:
   merge_group:
+  workflow_dispatch:     # by hand, macOS included: a stack's branch that touches what macOS runs otherwise
 
-# A pull request's run is moot once its branch is pushed again: it is cancelled. On main, a release
-# branch or a line's branch, a run in progress is never cut short.
+# A pull request's run is moot once its branch is pushed again: it is cancelled. So are
+# the runs a group of the merge queue leaves behind, once the next one starts on the same ref (#450). On
+# main, a release branch or a line's branch, a run in progress is never cut short.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
   # No `paths` filter: a check that GitHub never starts stays pending, and a pull request that needs
@@ -103,16 +105,18 @@ jobs:
   windows:
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    name: sources (Windows)
+    name: sources and push (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Run the sources' suite
+      - name: Run the sources' suite, and what a push asks of a remote
         working-directory: memory
-        run: python -m unittest tests.test_sources -v
+        env:
+          PYTHONPATH: tests
+        run: python -m unittest tests.test_sources tests.test_push -v
 
   # The qdrant backend against the contract suite (ADR-016 §3.5, phase 3): in memory and embedded on
   # the three systems — a folder's lock and paths differ on each —, and against a server, a service
@@ -125,10 +129,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { label: "Ubuntu, embedded and server", os: ubuntu-latest, server: true }
-          - { label: "macOS, embedded", os: macos-latest, server: false }
-          - { label: "Windows, embedded", os: windows-latest, server: false }
+        # No macOS on a stack's pull request, whose release branch runs it, nor in the merge
+        # queue, which a job no runner takes puts the pull request out of (ADR-009 §3.10, #450).
+        include: >-
+          ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'pull_request' &&
+           github.base_ref != 'main' && !endsWith(github.base_ref, '.x')) &&
+           '[{"label": "Ubuntu, embedded and server", "os": "ubuntu-latest", "server": true},
+            {"label": "Windows, embedded", "os": "windows-latest", "server": false}]' ||
+           '[{"label": "Ubuntu, embedded and server", "os": "ubuntu-latest", "server": true},
+            {"label": "macOS, embedded", "os": "macos-latest", "server": false},
+            {"label": "Windows, embedded", "os": "windows-latest", "server": false}]') }}
     env:
       PYTHONUTF8: "1"
     steps:
@@ -162,10 +172,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { label: "Ubuntu", os: ubuntu-latest }
-          - { label: "macOS", os: macos-latest }
-          - { label: "Windows, started from a venv", os: windows-latest }
+        # No macOS on a stack's pull request, whose release branch runs it, nor in the merge
+        # queue, which a job no runner takes puts the pull request out of (ADR-009 §3.10, #450).
+        include: >-
+          ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'pull_request' &&
+           github.base_ref != 'main' && !endsWith(github.base_ref, '.x')) &&
+           '[{"label": "Ubuntu", "os": "ubuntu-latest"},
+            {"label": "Windows, started from a venv", "os": "windows-latest"}]' ||
+           '[{"label": "Ubuntu", "os": "ubuntu-latest"},
+            {"label": "macOS", "os": "macos-latest"},
+            {"label": "Windows, started from a venv", "os": "windows-latest"}]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -178,7 +194,7 @@ jobs:
         working-directory: memory
         env:
           PYTHONPATH: tests
-        run: python -m unittest tests.test_service tests.test_server tests.test_project tests.test_sources -v
+        run: python -m unittest tests.test_service tests.test_server tests.test_project tests.test_sources tests.test_push -v
       # A virtual environment's python.exe starts the interpreter as another process: what a command
       # knows of the service it started is not the service's process id.
       - name: Start the service from a virtual environment, and join it
@@ -260,7 +276,7 @@ jobs:
           docker run --rm --network none --entrypoint python cortex-memory:published -c \
             "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load; print(build_embedder(load())[0].embed_query('offline')[:3])"
 
-  # The one check the ruleset requires of this workflow, by a name no matrix changes: it passes
+  # One check for the whole workflow, by a name no matrix changes. The ruleset does not require it: it passes
   # when each job it needs passed or was skipped, and fails on any other result — `abandoned` too,
   # which GitHub gives a job no runner took (ADR-009 §3.10, #236).
   summary:

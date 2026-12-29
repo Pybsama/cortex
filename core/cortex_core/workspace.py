@@ -17,7 +17,8 @@ from .project import PROJECT_FILE, ProjectFileError, folded, shown
 
 # Where a workspace keeps its dependencies: never a service, and the bulk of its files.
 _DEPENDENCY_TREES = ("node_modules", "vendor", ".venv")
-_ALIAS = re.compile(r"<!--\s*@alias:\s*([^\s>]+)\s*-->")
+_ALIAS = re.compile(r"<!--\s*@alias:\s*([^\s<>]+)\s*-->")      # no `<`: each start of a comment would read to the end
+_OVERVIEW_LIMIT = 1 << 20      # what is read of an overview for its alias and its title, in bytes
 
 
 def _is(test, follow_links: bool) -> bool:
@@ -186,7 +187,8 @@ def service_index(project_root, base_root=None, active: Optional[str] = None, te
     root = Path(project_root)
     lines = []
     for folder in sorted(Path(s).relative_to(root).as_posix() for s in listed_services(str(root), base_root, team_folder)):
-        text = (root / folder / "project-overview.md").read_text(encoding="utf-8", errors="replace")
+        with open(root / folder / "project-overview.md", "rb") as fh:
+            text = fh.read(_OVERVIEW_LIMIT).decode("utf-8", errors="replace")
         alias = _ALIAS.search(text)
         title = next((l[2:].strip() for l in text.splitlines() if l.startswith("# ")), "")
         line = f"- `@{alias.group(1) if alias else Path(folder).name}` — `{folder}/`" + (f" — {title}" if title else "")

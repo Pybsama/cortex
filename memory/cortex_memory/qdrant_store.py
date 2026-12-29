@@ -119,24 +119,41 @@ class QdrantVectorStore:
     # -- collections ---------------------------------------------------------------------------
 
     def _meta(self, name: str) -> Optional[Mapping[str, Any]]:
+        found = self._read(name)
+        return found[0] if found else None
+
+    def _read(self, name: str) -> Optional[Tuple[Mapping[str, Any], Mapping[str, Any]]]:
+        """What a collection records, and the payload fields it indexes; ``None`` when there is none."""
         if not self.client.collection_exists(name):
             return None
-        meta = self.client.get_collection(name).config.metadata or {}
+        info = self.client.get_collection(name)
+        meta = info.config.metadata or {}
         if "model_id" not in meta:
             raise VectorStoreError(f"collection {name!r} was not made by Cortex: it records no model")
-        return meta
+        return meta, info.payload_schema or {}
+
+    def _index(self, name: str, there: Mapping[str, Any], wait: bool) -> None:
+        """Index the payload fields a server searches by, but those already ``there``. Embedded mode has
+        no use for them, and warns (§3.5)."""
+        m = _models()
+        for field in (f for f in INDEXED_FIELDS if self.server and f not in there):
+            schema = (m.KeywordIndexParams(type=m.KeywordIndexType.KEYWORD, is_tenant=True)
+                      if field == "source" else m.PayloadSchemaType.KEYWORD)
+            self.client.create_payload_index(name, field, field_schema=schema, wait=wait)
 
     def ensure_collection(self, name: str, *, model_id: str, dimension: int, sparse: bool) -> None:
         if dimension <= 0:
             raise VectorStoreError(f"collection {name!r}: a dimension is a positive integer, not {dimension}")
-        meta = self._meta(name)
-        if meta is not None:
+        known = self._read(name)
+        if known is not None:
+            meta, indexed = known
             found = (meta["model_id"], meta["dimension"], meta["sparse"])
             if found != (model_id, dimension, sparse):
                 raise VectorStoreError(
                     f"collection {name!r} holds {found[0]} ({found[1]} dimensions, sparse {found[2]}), "
                     f"not {model_id} ({dimension}, sparse {sparse}): vectors of two models are never "
                     "compared — use the model's own collection, or drop this one")
+            self._index(name, indexed, wait=False)       # its creation was cut short: it may hold many points
             self._shape[name] = (dimension, sparse)
             return
         m = _models()
@@ -145,11 +162,7 @@ class QdrantVectorStore:
             vectors_config={DENSE: m.VectorParams(size=dimension, distance=m.Distance.COSINE)},
             sparse_vectors_config={SPARSE: m.SparseVectorParams(modifier=m.Modifier.IDF)} if sparse else None,
             metadata={"model_id": model_id, "dimension": dimension, "sparse": sparse})
-        if self.server:                 # embedded mode has no use for them, and warns (§3.5)
-            for field in INDEXED_FIELDS:
-                schema = (m.KeywordIndexParams(type=m.KeywordIndexType.KEYWORD, is_tenant=True)
-                          if field == "source" else m.PayloadSchemaType.KEYWORD)
-                self.client.create_payload_index(name, field, field_schema=schema)
+        self._index(name, {}, wait=True)
         self._shape[name] = (dimension, sparse)
 
     def _get(self, name: str) -> Tuple[int, bool]:

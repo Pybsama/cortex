@@ -7,12 +7,14 @@ on:
     branches: [main, "release/**", "[0-9]+.x"]     # a pull request's branch runs as a pull request, once
   pull_request:
   merge_group:
+  workflow_dispatch:     # by hand, macOS included: a stack's branch that touches what macOS runs otherwise
 
-# A pull request's run is moot once its branch is pushed again: it is cancelled. On main, a release
-# branch or a line's branch, a run in progress is never cut short.
+# A pull request's run is moot once its branch is pushed again: it is cancelled. So are
+# the runs a group of the merge queue leaves behind, once the next one starts on the same ref (#450). On
+# main, a release branch or a line's branch, a run in progress is never cut short.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
   # No `paths` filter: a check that GitHub never starts stays pending, and a pull request that needs
@@ -75,9 +77,13 @@ jobs:
           python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'
           python3 -m unittest discover -s tests -v
 
+  # Neither on a stack's pull request, whose release branch runs it, nor in the merge
+  # queue, which a job no runner takes puts the pull request out of (ADR-009 §3.10, #450).
   macos:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: >-
+      needs.changes.outputs.run == 'true' && github.event_name != 'merge_group' &&
+      (github.event_name != 'pull_request' || github.base_ref == 'main' || endsWith(github.base_ref, '.x'))
     # The Python the image ships, on a file system that ignores case, where two spellings of one
     # directory must still be one. The whole suite: the validator lists files in name order, not
     # in the file system's, so the outputs captured on ext4 hold on APFS too (ADR-008 §3.1).

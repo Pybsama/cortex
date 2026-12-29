@@ -8,12 +8,14 @@ on:
     branches: [main, "release/**", "[0-9]+.x"]     # a pull request's branch runs as a pull request, once
   pull_request:
   merge_group:
+  workflow_dispatch:     # by hand, macOS included: a stack's branch that touches what macOS runs otherwise
 
-# A pull request's run is moot once its branch is pushed again: it is cancelled. On main, a release
-# branch or a line's branch, a run in progress is never cut short.
+# A pull request's run is moot once its branch is pushed again: it is cancelled. So are
+# the runs a group of the merge queue leaves behind, once the next one starts on the same ref (#450). On
+# main, a release branch or a line's branch, a run in progress is never cut short.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 permissions:
   contents: read
@@ -61,12 +63,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # 3.11 is the floor cli/pyproject.toml declares, for tomllib.
-          - { os: ubuntu-latest, python-version: "3.11" }
-          - { os: ubuntu-latest, python-version: "3.12" }
-          - { os: macos-latest, python-version: "3.12" }
-          - { os: windows-latest, python-version: "3.12" }
+        # 3.11 is the floor cli/pyproject.toml declares, for tomllib.
+        # No macOS on a stack's pull request, whose release branch runs it, nor in the merge
+        # queue, which a job no runner takes puts the pull request out of (ADR-009 §3.10, #450).
+        include: >-
+          ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'pull_request' &&
+           github.base_ref != 'main' && !endsWith(github.base_ref, '.x')) &&
+           '[{"os": "ubuntu-latest", "python-version": "3.11"},
+            {"os": "ubuntu-latest", "python-version": "3.12"},
+            {"os": "windows-latest", "python-version": "3.12"}]' ||
+           '[{"os": "ubuntu-latest", "python-version": "3.11"},
+            {"os": "ubuntu-latest", "python-version": "3.12"},
+            {"os": "macos-latest", "python-version": "3.12"},
+            {"os": "windows-latest", "python-version": "3.12"}]') }}
     steps:
       - uses: actions/checkout@v7
 

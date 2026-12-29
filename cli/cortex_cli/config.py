@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import io
 import json
 import os
 import re
@@ -282,6 +283,39 @@ GIT_LOCAL = frozenset({
 })
 
 
+if os.name == "nt":            # Windows looks for a program in the current folder, a project's, before `PATH`
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
+
+def git_program() -> Optional[str]:
+    """The git on ``PATH``, ``None`` without one. Never a program of the folder the command runs in, which a
+    repository can hold: before Python 3.12, ``shutil.which`` looks there first on Windows, whatever the variable
+    above says, and names what it finds from there. A path that is not absolute is no git."""
+    found = shutil.which("git")
+    return found if found is not None and os.path.isabs(found) else None
+
+
+def repository_lookalike(root) -> Optional[str]:
+    """The folder, ``root`` or one above it, that git would take for a repository though it holds no ``.git`` —
+    ``None`` when the nearest repository is a real one, or there is none. Git takes any folder laid out as a bare
+    repository for one, and a project can commit such a folder: its configuration would then name the commands git
+    runs. The test is git's own: a ``HEAD``, and ``objects`` and ``refs`` beside it or where ``commondir`` says. The
+    folders above are those of the path as written and as resolved: on Windows, git climbs the first."""
+    for start in dict.fromkeys((os.path.realpath(root), os.path.abspath(root))):
+        for folder in (start, *map(str, Path(start).parents)):
+            if os.path.isfile(os.path.join(folder, ".git")) or os.path.lexists(os.path.join(folder, ".git", "HEAD")):
+                break
+            there = {name for name in ("HEAD", "commondir", "objects", "refs")
+                     if os.path.lexists(os.path.join(folder, name))}
+            if "HEAD" in there and ("commondir" in there or {"objects", "refs"} <= there):
+                return folder
+    return None
+
+
+# The same refusal, by git itself from 2.38 on: a repository is a ``.git``, or what the environment names.
+NO_LOOKALIKE = ("-c", "safe.bareRepository=explicit")
+
+
 def git_environment() -> Dict[str, str]:
     """The environment git runs in, asked about a project: this process's, without ``GIT_LOCAL``."""
     return {key: value for key, value in os.environ.items() if key.upper() not in GIT_LOCAL}
@@ -302,10 +336,10 @@ def committed(root) -> bool:
     not committed: the developer's own. Git is asked of the root's own repository, without the variables
     that point it at one (``GIT_LOCAL``) — a hook exports ``GIT_DIR``, which would make it another's —
     and of the file's name as written, no pattern."""
-    git = shutil.which("git")
-    if git is not None:
+    git = git_program()
+    if git is not None and repository_lookalike(root) is None:
         try:
-            proc = subprocess.run([git, "-C", str(root), "ls-files", "--error-unmatch", "--",
+            proc = subprocess.run([git, *NO_LOOKALIKE, "-C", str(root), "ls-files", "--error-unmatch", "--",
                                    f":(literal){PROJECT_FILE}"], capture_output=True, timeout=30,
                                   env=git_environment())
         except (OSError, subprocess.SubprocessError):
@@ -781,7 +815,7 @@ def set_keys(text: Optional[str], values: Dict[str, object], name: str, header: 
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     text = text[len(bom):]
     newline = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines(keepends=True)
+    lines = list(io.StringIO(text))  # Only LF ends a TOML line. U+2028 and the like are data.
     for key, value in values.items():
         key_line = re.compile(rf"""^[ \t]*(?:{key}|"{key}"|'{key}')[ \t]*=""")
         if value is None:
@@ -832,7 +866,7 @@ def _without_synced(text: str, line: bool = False) -> str:
     it holds, its comments kept, a dotted ``synced.x`` key — and, ``line``, without its line too: the
     sync writes it again, in its one-line form, where ``set_keys`` keeps it in place from then on."""
     kept, inside = [], False
-    for row in text.splitlines(keepends=True):
+    for row in io.StringIO(text):
         stripped = row.strip()
         if re.match(r"""^\[\s*(?:synced|"synced"|'synced')\s*[.\]]""", stripped):
             inside = True
@@ -858,12 +892,22 @@ _SYNCED_THEME_LINE = re.compile(r"^[ \t]*#[ \t]*synced theme:[ \t]*(\S*)")
 _SYNCED_LINE = re.compile(r"""^[ \t]*(?:synced|"synced"|'synced')[ \t]*=""")
 
 
+def _between_keys(lines: list[str], index: int) -> bool:
+    """A line in a multiline string can look like a theme comment or a key. Its prefix is incomplete TOML."""
+    try:
+        tomllib.loads("".join(lines[:index]))
+    except tomllib.TOMLDecodeError:
+        return False
+    return True
+
+
 def synced_theme(text: Optional[str]) -> Optional[str]:
     """The theme the ``# synced theme:`` comment of ``cortex.local.toml``'s ``text`` records — ``None`` with no
     such comment, or one that names no theme: nothing recorded."""
-    for row in (text or "").lstrip("\ufeff").splitlines():
+    lines = list(io.StringIO((text or "").lstrip("\ufeff")))
+    for index, row in enumerate(lines):
         found = _SYNCED_THEME_LINE.match(row)
-        if found:
+        if found and _between_keys(lines, index):
             return found.group(1) if project.THEME.fullmatch(found.group(1)) else None
     return None
 
@@ -875,21 +919,29 @@ def with_synced_theme(text: str, theme: str) -> str:
     text = text[len(bom):]
     newline = "\r\n" if "\r\n" in text else "\n"
     line = f"{SYNCED_THEME}{theme}    — {SYNCED_THEME_NOTE}"
-    lines = text.splitlines(keepends=True)
+    lines = list(io.StringIO(text))
     kept, placed = [], False
-    for row in lines:
-        if _SYNCED_THEME_LINE.match(row):
+    for index, row in enumerate(lines):
+        if _SYNCED_THEME_LINE.match(row) and _between_keys(lines, index):
             if not placed:
                 kept.append(line + (row[len(row.rstrip("\r\n")):] or newline))
                 placed = True
             continue
         kept.append(row)
     if not placed:
-        at = next((index + 1 for index, row in enumerate(kept) if _SYNCED_LINE.match(row)), len(kept))
+        at = next((index + 1 for index, row in enumerate(kept)
+                   if _SYNCED_LINE.match(row) and _between_keys(kept, index)), len(kept))
         if at and not kept[at - 1].endswith(("\n", "\r")):
             kept[at - 1] += newline
         kept.insert(at, line + newline)
-    return bom + "".join(kept)
+    result = "".join(kept)
+    try:
+        project.check_local(tomllib.loads(result))
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"{LOCAL_FILE}: {error}")
+    except project.ProjectFileError as error:
+        raise ConfigError(str(error))
+    return bom + result
 
 
 def render_project(root: str, values: Dict[str, object]) -> str:

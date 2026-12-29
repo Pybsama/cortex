@@ -32,13 +32,15 @@ SPECIALS = (("pipe",) if hasattr(os, "mkfifo") else ()) + (("socket",) if hasatt
 
 
 class SpecialFileTestCase(TeamTestCase):
-    def within(self, cwd, *args, seconds=30, **env):
-        """``cortex ARGS``, failed — never waited on — when it does not end within ``seconds``."""
+    def within(self, cwd, *args, seconds=120, **env):
+        """``cortex ARGS``, failed — never waited on — when it does not end within ``seconds``: a wait on a pipe
+        has no end, and a runner can freeze for 30 seconds (#454)."""
         try:
             proc = subprocess.run(harness.command(*args), cwd=cwd, env={**self.env, "PWD": str(cwd), **env},
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds)
         except subprocess.TimeoutExpired:
-            self.fail(f"cortex {' '.join(args)} did not end: it waits on a named pipe")
+            self.fail(f"cortex {' '.join(args)} did not end in {seconds} s: a named pipe it waits on, "
+                      "or a machine that froze")
         proc.out, proc.err = proc.stdout.decode(), proc.stderr.decode()
         return proc
 

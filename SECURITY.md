@@ -43,10 +43,13 @@ Credit is given in the advisory unless you prefer to stay anonymous.
 
 | Version | Supported |
 |---|---|
-| `0.4.x` | ✅ current |
-| `< 0.4` | ❌ please upgrade |
+| the [latest release](https://github.com/xod-labs/cortex/releases/latest) | ✅ |
+| the last release of an earlier major version, while its line, `N.x`, is open ([ADR-009](docs/adr/ADR-009-release-cycle.md) §3.11) — none today | ✅ |
+| any other | ❌ please upgrade: `cortex self-update`, then `cortex upgrade` in the project |
 
-Pre-1.0: fixes land on `main` and in the next release. There are no backports.
+Before 1.4.0 there is no `cortex self-update`: run [the install script](README.md#-installation) again.
+A project from before 1.0.0 then follows [the migration guide](docs/migrating-to-the-binary.md).
+Fixes land in the next release. The runtime and the memory engine follow the same rule.
 
 ## Where a release comes from
 

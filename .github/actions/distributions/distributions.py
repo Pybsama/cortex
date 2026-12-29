@@ -17,6 +17,10 @@
     distributions.py wheels PLAN.json --out FOLDER
         Build the wheels of the plan, and keep in FOLDER those its index lacks. One it holds is
         compared by its RECORD — the paths and hashes inside —, never by its bytes.
+    distributions.py leads TAG
+        Whether the image TAG is of a higher version than the one its line's tag, X.Y, names now, whose
+        configuration is given on the standard input as ``docker buildx imagetools inspect`` prints it
+        with ``--format '{{json .Image}}'``: says true or false. The line's tag moves only to a higher one.
 
 Standard library only, as the release actions are.
 """
@@ -44,6 +48,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 PYPI = "https://pypi.org"
 TESTPYPI = "https://test.pypi.org"
 RELEASE_TAG = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+IMAGE_TAG = re.compile(rf"{RELEASE_TAG.pattern}-core{RELEASE_TAG.pattern}")
 VERSION_LINE = re.compile(r'(?m)^version\s*=\s*"[^"]*"\s*$')
 
 
@@ -211,6 +216,25 @@ def wheels(root: Path, chosen: Dict[str, dict], out: Path, *, run=subprocess.run
     return kept
 
 
+def image_version(tag: str) -> Tuple[int, ...]:
+    """A release's image tag, ``<component>-core<core>``, as numbers: the component's come first."""
+    found = IMAGE_TAG.fullmatch(tag)
+    if found is None:
+        raise SystemExit(f"{tag!r} is no version of an image, X.Y.Z-coreX.Y.Z")
+    return tuple(int(part) for part in found.groups())
+
+
+def leads(tag: str, named: str) -> bool:
+    """Whether ``tag`` is higher than the image ``named`` describes: one configuration, or one by platform."""
+    held = json.loads(named)
+    images = [held] if "config" in held else list(held.values())
+    versions = {((image.get("config") or {}).get("Labels") or {}).get("org.opencontainers.image.version", "")
+                for image in images if "config" in image}
+    if len(versions) != 1:
+        raise SystemExit(f"the image its line's tag names says no version, or several: {sorted(versions)}")
+    return image_version(tag) > image_version(versions.pop())
+
+
 def output(**values: object) -> None:
     """A step's outputs, when a workflow runs this."""
     path = os.environ.get("GITHUB_OUTPUT")
@@ -235,6 +259,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     w = sub.add_parser("wheels")
     w.add_argument("plan", type=Path)
     w.add_argument("--out", type=Path, required=True)
+    sub.add_parser("leads").add_argument("tag")
     args = parser.parse_args(argv)
 
     if args.command == "check":
@@ -256,6 +281,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if args.command == "set-versions":
         set_versions(args.root, json.loads(args.plan.read_text(encoding="utf-8")))
+        return 0
+    if args.command == "leads":
+        print(str(leads(args.tag, sys.stdin.read())).lower())
         return 0
     output(wheels=len(wheels(args.root, json.loads(args.plan.read_text(encoding="utf-8")), args.out)))
     return 0
