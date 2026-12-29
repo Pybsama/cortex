@@ -115,8 +115,9 @@ def git(root: object, *args: str, **how) -> subprocess.CompletedProcess:
     """git, asked of the folder ``root`` and not of the repository a hook's variables name; listing
     files, it starts no monitor, which a repository's configuration names as a command."""
     environ = {key: value for key, value in os.environ.items() if key.upper() not in _GIT_LOCAL}
-    return subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", *args], capture_output=True,
-                          env=environ, **how)
+    if "stdout" not in how:
+        how["capture_output"] = True
+    return subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false", *args], env=environ, **how)
 
 
 def _git(root: Path, *args: str) -> Optional[str]:

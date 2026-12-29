@@ -11,6 +11,7 @@ release note under [`changelog/`](changelog/).
 - **`cortex validate` skips paths in URLs and in fenced code inside blockquotes** ([#439](https://github.com/xod-labs/cortex/issues/439)). A query, fragment or quoted example could trigger `REFERENCE_NOT_FOUND` and fail `--strict`.
 - **`cortex sync` keeps `cortex.local.toml` readable** ([#439](https://github.com/xod-labs/cortex/issues/439)). Recording the theme no longer splits a folder name or a comment at a Unicode line separator. The final file is checked before it is written.
 - **`cortex-memory` finishes a collection whose creation on a qdrant server was cut short** ([#442](https://github.com/xod-labs/cortex/issues/442)). The fields its searches filter on are indexed when one is missing, not only when the collection is made: without them, a search read every point.
+- **`cortex-memory index` waits 60 seconds at most for a git remote, when it pushes to a server** ([#443](https://github.com/xod-labs/cortex/issues/443)). A remote that takes the connection and never answers held the command with no end; its source is now skipped, with the command that asks it again, and the others are pushed.
 
 ## [1.11.0] - 2026-12-28 — There Was a Point to This Story _(Released)_
 [Full notes](changelog/1.11.0.md)
