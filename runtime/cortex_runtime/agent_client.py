@@ -280,8 +280,12 @@ class ClaudeCodeCliClient:
     def __init__(self, model: str = "claude-opus-4-8", root=None, allowed_tools: str = "Read,Grep,Glob",
                  cli: str = "claude", permission_mode: Optional[str] = None,
                  mcp_servers: Optional[dict] = None, timeout: int = 600):
+        import os
         import shutil
-        if shutil.which(cli) is None:  # pragma: no cover - integration-only
+        if os.name == "nt":
+            os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+        found = shutil.which(cli)
+        if found is None or not (os.path.isabs(found) or os.path.dirname(cli)):  # pragma: no cover - integration-only
             raise FileNotFoundError(
                 f"'{cli}' CLI not found. Install it (npm i -g @anthropic-ai/claude-code) and run "
                 "`claude setup-token` to authenticate with your Pro/Max subscription."
@@ -289,7 +293,7 @@ class ClaudeCodeCliClient:
         self._model = model
         self._root = root
         self._allowed_tools = allowed_tools
-        self._cli = cli
+        self._cli = os.path.abspath(found)  # never by name: Windows would look in the project's folder first
         self._permission_mode = permission_mode
         self._mcp_servers = mcp_servers     # passed to the CLI via --mcp-config (e.g. a Jira server)
         self._timeout = timeout             # kill a hung claude run instead of blocking forever
