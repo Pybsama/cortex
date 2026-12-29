@@ -43,10 +43,11 @@ Credit is given in the advisory unless you prefer to stay anonymous.
 
 | Version | Supported |
 |---|---|
-| `0.4.x` | ✅ current |
-| `< 0.4` | ❌ please upgrade |
+| the [latest release](https://github.com/xod-labs/cortex/releases/latest) | ✅ |
+| any earlier one | ❌ please upgrade: `cortex self-update`, then `cortex upgrade` in the project |
 
-Pre-1.0: fixes land on `main` and in the next release. There are no backports.
+Fixes land in the next release. An earlier major version gets one only while its line, `N.x`, is open
+([ADR-009](docs/adr/ADR-009-release-cycle.md) §3.11). The runtime and the memory engine follow the same rule.
 
 ## Where a release comes from
 
