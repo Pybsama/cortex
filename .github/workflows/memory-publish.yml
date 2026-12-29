@@ -199,11 +199,23 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+      # The line's tag, X.Y, moves only to a higher version: an earlier line's release may come after a later one's.
       - name: Tags
         if: steps.exists.outputs.pushed != 'true'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
+          leads=true
+          if [ -n "$LINE" ]; then
+            if named=$(docker buildx imagetools inspect "$IMAGE:$LINE" --format '{{json .Image}}' 2> "$RUNNER_TEMP/said"); then
+              leads=$(python3 .github/actions/distributions/distributions.py leads "$TAG" <<< "$named")
+            elif ! grep -qi 'not found' "$RUNNER_TEMP/said"; then
+              cat "$RUNNER_TEMP/said"
+              echo "::error::The registry did not say which image $IMAGE:$LINE names: run this again."
+              exit 1
+            fi
+            [ "$leads" = true ] || { LINE=; echo "$IMAGE's line already names a higher version: its tag stays there."; }
+          fi
           for tag in ${LINE:+"$LINE"} "$TAG"; do
             docker buildx imagetools create --tag "$IMAGE:$tag" "$IMAGE@$DIGEST"
           done
