@@ -1,7 +1,7 @@
 # ADR-015 — Where a release comes from: a signed `SHA256SUMS`
 
-- **Status:** Accepted
-- **Date:** 2026-11-23 (proposed and accepted, with the arbitrations of 2026-11-23, §2)
+- **Status:** Implemented
+- **Date:** 2026-11-23 (proposed and accepted, with the arbitrations of 2026-11-23, §2) · 2026-11-28 (implemented, 1.10.0)
 - **Authors:** Cortex maintainers (initiated by the maintainer, drafted by @Oolon)
 - **Affects:** `.github/workflows/release.yml`, `.github/workflows/release-guard.yml`, `cli/build.py`, `cli/cortex_cli/` (`self_update`, a verifier, the release keys), `bin/setup-release.sh`, `README.md`, `docs/getting-started.md`, `SECURITY.md`
 - **Relates to:** [ADR-008](ADR-008-cortex-binary.md) §3.3 (the checksums a binary embeds) and §9 (*Integrity is not origin*) · [ADR-009](ADR-009-release-cycle.md) §3.4 (the draft) and §3.5 (the guard) · [ADR-010](ADR-010-lock-and-upgrade.md) §3.7 (`cortex self-update`) and §7.5 · [#275](https://github.com/xod-labs/cortex/issues/275)
@@ -17,6 +17,8 @@
 | Existing ADRs touched | M (2) | ADR-008, ADR-009, ADR-010 |
 
 **8 — M.** It ships in 1.10.0, whose own sheet is L (12 without this record, 14 with it, in the description of its first pull request): the release's budget applies — 4 review passes, 2 counter-review rounds each, 100 commits.
+
+Spent, by the whole release: 3 review passes and 71 commits, merges left out (#429).
 
 ---
 
@@ -152,3 +154,7 @@ The verifier; `cortex self-update` checks the signature, or the embedded checksu
 ### 2026-11-28 — A rotation's second signature needs a second secret (#275)
 
 The release workflow of 1.10.0 signs with one key, the primary, from `RELEASE_SIGNING_KEY`. A release that rotates keys and carries two signatures (§3.2, §3.6) needs a second secret in the `release-signing` environment and a second signing step, added by the change that makes the first rotation. Until then, a lost or leaked primary is answered as §3.6's first item says: the backup key becomes the environment's secret, and the release it signs embeds the new pair.
+
+### 2026-12-29 — Implemented by 1.10.0 (#438)
+
+Both phases shipped in 1.10.0, on 2026-11-28; the status was left at `Accepted` until 1.11.1. The candidate `1.10.0-rc.1` was signed, and its signature checked against the committed key, before its draft. The contract did not change on the way, but for what the entry above says.

@@ -37,18 +37,25 @@ the component's files: a new base is published with a new version of the compone
 These steps are taken in the services' settings, never in the repository. Each is a maintainer's
 step:
 
-1. **Reserve `xodlabs-cortex-memory` on PyPI.** Add a pending trusted publisher of that name for
-   `pypi.yml`, then run that workflow from `main` with `memory`: it publishes a placeholder, as it
-   did for the core in #86.
-2. **Reserve both names on TestPyPI too**: `xodlabs-cortex-core` and `xodlabs-cortex-memory`.
-3. **Add a trusted publisher for each distribution, on PyPI and on TestPyPI.** It names:
+1. **Have `xodlabs-cortex-core` exist on the index.** On PyPI it does, since #86. On TestPyPI, upload a
+   placeholder by hand, once: the empty wheel, version `0.0.0`, that the step *Build the placeholder of
+   its name* of `.github/workflows/pypi.yml` builds, run at the root with `DISTRIBUTION=core` and
+   `GITHUB_OUTPUT=/dev/null`, then `python3 -m twine upload --repository testpypi dist/*.whl`, with a
+   token of a TestPyPI account.
+2. **Add the trusted publisher to that project's settings**, on PyPI and on TestPyPI. It names:
    - the repository: `xod-labs/cortex`;
    - the workflow: `memory-publish.yml`;
    - the environment: `pypi`.
-4. **Let the `pypi` environment's deployment policy admit the release tags.** Today it admits
-   `main` alone.
+3. **Add the same publisher for `xodlabs-cortex-memory`, as a pending one**, on both. Its first
+   publication creates the project, and the two projects then share the publisher. The name is not
+   reserved until then.
+4. **Let the `pypi` environment's deployment policy admit the release tags**, beside `main`: a rule of
+   type *tag*, with the pattern `[0-9]*.[0-9]*.[0-9]*`. It admits the candidates' tags too.
 5. **After the image's first push, make its package on the GitHub Container Registry
    (`ghcr.io/xod-labs/cortex-memory`) public**, and link it to this repository.
+
+In that order: an index refuses a second *pending* publisher with the same repository, workflow and
+environment, even for another project.
 
 Until step 4 is done, the publication's `publish` job fails at the environment's gate. Nothing else
 is affected: run the workflow again on the tag once the policy admits it.
