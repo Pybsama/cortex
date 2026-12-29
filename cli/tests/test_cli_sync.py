@@ -1221,7 +1221,7 @@ class ThemeHintTests(SyncTestCase):
             self.assert_ok(self.sync(project))
             self.assertEqual(tomllib.loads(local.read_text(encoding="utf-8"))["synced"]["agents"], folder)
 
-    def test_a_unicode_line_separator_in_a_theme_note_stays_in_the_comment(self):
+    def test_local_toml_reads_after_two_syncs_with_a_unicode_line_separator_in_a_theme_note(self):
         project = self.project()
         local = project / "cortex.local.toml"
         local.write_text("# synced theme: h2g2\u2028my own note\n", encoding="utf-8")

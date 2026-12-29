@@ -260,6 +260,15 @@ class WhatDoesNotCountTests(unittest.TestCase):
         self.assertEqual(self.p.missing(text), [
             "line 3: 'roles/product/after.md' is in neither the spec nor an overlay tier of this file's cascade"])
 
+    def test_a_local_link_right_after_a_url_is_still_read(self):
+        text = ("[https://example.org](cortex/docs/ghost-link-text.md)\n"
+                "[![ci](https://example.org/badge.svg)](cortex/docs/ghost-badge.md)\n"
+                "[a](https://example.org)[b](cortex/docs/ghost-adjacent.md)\n")
+        self.assertEqual(self.p.missing(text), [
+            "line 1: 'cortex/docs/ghost-link-text.md' is no file of the spec",
+            "line 2: 'cortex/docs/ghost-badge.md' is no file of the spec",
+            "line 3: 'cortex/docs/ghost-adjacent.md' is no file of the spec"])
+
     def test_paths_outside_the_spec_s_folders_and_the_layers(self):
         text = ("`cortex.toml`, `project-context.md`, `agents/project-context.md`, `docs/ghost.md`,\n"
                 "`capabilities/ghost.md`, `personalities/ghost/theme.md`, `cortex/README.md`, `templates/ghost.md`\n")

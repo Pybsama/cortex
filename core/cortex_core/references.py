@@ -58,7 +58,8 @@ _AFTER_ROLE = re.compile(rf"(?:`([^`\n]+)`|(?<![{_PATH_CHAR}])((?:agents/)?roles
 # @Name (role) — the character, in bold or not, then a role in parentheses
 _BEFORE_ROLE = re.compile(rf"(?<![\w@./`])@({_NAME})(?:\*\*|__)?\s*\(\s*`?({_SLUG}(?:/{_SLUG})?)`?\s*\)")
 _ALIAS = re.compile(r"(?<![\w@./])@([A-Za-z][A-Za-z0-9_-]*)")
-_URL = re.compile(r"""(?<![\w+.-])[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>`"|]+""")
+# A URL in a Markdown link label or badge ends before the next destination.
+_URL = re.compile(r"""(?<![\w+.-])[a-zA-Z][a-zA-Z0-9+.-]*://(?:(?!\]\()[^\s<>`"|])+""")
 _QUOTE = re.compile(r"^[ \t]*(?:>[ \t]*)*")
 _FENCE = re.compile(r"`{3,}|~{3,}")
 
