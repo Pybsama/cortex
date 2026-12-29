@@ -20,9 +20,9 @@ class SilentRemoteTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.base = Path(folder.name).resolve()
-        silent = socket.create_server(("127.0.0.1", 0))        # it takes a connection, and never says a word
-        self.addCleanup(silent.close)
-        self.at = f"127.0.0.1:{silent.getsockname()[1]}"
+        self.silent = socket.create_server(("127.0.0.1", 0))   # it takes a connection, and never says a word
+        self.addCleanup(self.silent.close)
+        self.at = f"127.0.0.1:{self.silent.getsockname()[1]}"
         self.enterContext(mock.patch.object(push, "REMOTE_TIMEOUT", 1))
         self.enterContext(mock.patch.dict(os.environ, {"no_proxy": "*", "GIT_CONFIG_NOSYSTEM": "1"}))
 
@@ -41,6 +41,24 @@ class SilentRemoteTest(unittest.TestCase):
                 self.assertEqual(lines, [f"example.test/a/r: skipped — its remote did not answer in 1 s: "
                                          f"`git -C {source.root} ls-remote origin` asks it again"])
                 self.assertEqual([call.args[0] for call in client.request.call_args_list], ["GET"], "nothing is sent")
+
+    def test_what_git_started_ends_by_itself_over_http(self):
+        """Git is stopped at the limit, not the process it asks the remote with: its connection would stay
+        open for as long as the remote is silent."""
+        root = support.repository(self.base / "r", {"docs/a.md": "# A"}, origin=f"http://{self.at}/r.git")
+        with self.assertRaises(push.RemoteSilent):
+            push.remote_commit(str(root), "main")
+        self.silent.settimeout(10)
+        asked, _ = self.silent.accept()
+        with asked:
+            asked.settimeout(60)                               # it ends 11 s after it asked
+            try:
+                while asked.recv(4096):
+                    pass
+            except ConnectionResetError:                       # Windows, for a process that ended
+                pass
+            except TimeoutError:
+                self.fail("the process git started still waits for the remote")
 
     def test_a_remote_that_answers_is_read(self):
         work = support.with_remote(self.base, {"docs/a.md": "# A"})
