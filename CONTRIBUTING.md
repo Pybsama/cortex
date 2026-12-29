@@ -200,10 +200,17 @@ Why? Because changes to the framework affect every host project. The ADR is a fo
 5. **Open the PR** with:
    - A clear description of *why* (not just *what*)
    - A "Test plan" checklist (how you verified it works)
+   - What [automation or AI agent](#automation-and-ai-agents) took part, or `none`
    - For architecture changes, link the ADR PR
 6. **Address review feedback** with new commits. Every pull request is merged with a **merge commit** — the repository allows nothing else: a squash or a rebase rewrites the commits a stacked branch is built on, and drops from `main` the commits a pre-release is tagged on
 
 > **Delivering a multi-phase ADR?** The branches, the stacked pull requests, the issue hierarchy and the gates are described in [docs/process/adr-implementation.md](docs/process/adr-implementation.md).
+
+### Automation and AI agents
+
+Using an AI tool, an agent or a bot is fine. **Say so in the pull request description**: when one wrote any part of the pull request — code, tests, documentation, the description itself — or opened it, name it and say what it did, under *Automation*. When none did, write `none` there. The reviewer then reads the change knowing how it was made.
+
+The description is the place for it: a commit takes no `Co-Authored-By:` trailer ([commit message convention](#commit-message-convention)).
 
 ### A first change, step by step
 
@@ -215,7 +222,7 @@ From the clone to the pull request, for a fix or a small feature:
 4. **Make the change, and its entry** under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md), in its group — `Fixed`, `Added`, `Changed`, `Removed`… A breaking change starts its entry with 💥, or sits under a heading marked so, `### 💥 Breaking`.
 5. **Run the command from your checkout**: `pip install -e core -e cli`, then `cortex --version`. It prints `cortex X.Y.Z-dev`, the version your branch prepares, which `CHANGELOG.md` gives ([ADR-009 §9](docs/adr/ADR-009-release-cycle.md#9-amendments)): the highest release it names, bumped by the `[Unreleased]` entries — a patch for fixes only, a minor for an addition, a change or a deprecation, a major for a removal or an entry marked 💥. After 1.7.0, a fix prepares `1.7.1-dev`, an addition `1.8.0-dev`. Your checkout serves a project pinned to a release before it, and is too old for one pinned to the release it prepares. `cortex upgrade` moves no project to it unless you name it: `cortex upgrade 1.8.0-dev`, in a throwaway project — never in a committed `cortex.toml`, nor in the team's file, which your teammates read; `--local 1.8.0-dev` tries it in a project of yours. `cortex init` pins it in a new project, and warns: no teammate can download it — nothing a run writes for it is said to commit, and `--branch` and `--commit` make no branch and no commit for it.
 6. **Test**: the suites — `(cd cli && python3 -m unittest discover -s tests)`, and `core/`'s when you touched it — then [a throwaway project](#clone--test-loop), and [the checklist](#-testing-checklist-before-opening-a-pr).
-7. **Open the pull request** against the branch you started from, `main` or `N.x`, with the *why* and a test plan. Its CI runs the tests, and the `binary` workflow builds the `cortex` binary of each target at `X.Y.Z-dev.N`, `N` the run's number. Each one is an artifact of that run: the reviewer downloads one — `gh run download RUN_ID --name cortex-linux-x86_64` — and tries it on a project of their own. Its `release gate` stays red: a merge into `main` or `N.x` is a release, and your pull request brings no release note. A maintainer retargets it to the integration branch of the release that ships it ([Versioning & releases](#-versioning--releases)); there, the binaries come from the `binary` workflow run by hand — *Run workflow*, on a branch of this repository — which a maintainer starts.
+7. **Open the pull request** against the branch you started from, `main` or `N.x`, with the *why*, a test plan and [what automation took part](#automation-and-ai-agents). Its CI runs the tests, and the `binary` workflow builds the `cortex` binary of each target at `X.Y.Z-dev.N`, `N` the run's number. Each one is an artifact of that run: the reviewer downloads one — `gh run download RUN_ID --name cortex-linux-x86_64` — and tries it on a project of their own. Its `release gate` stays red: a merge into `main` or `N.x` is a release, and your pull request brings no release note. A maintainer retargets it to the integration branch of the release that ships it ([Versioning & releases](#-versioning--releases)); there, the binaries come from the `binary` workflow run by hand — *Run workflow*, on a branch of this repository — which a maintainer starts.
 8. **The reviewer decides whether the change goes to other lines**: a fix released on `1.x` goes up to `main` through a pull request of its own (ADR-009 §3.11). Your part ends with the merge.
 
 ### Commit message convention
@@ -323,6 +330,7 @@ The note then opens with an **epigraph**: a short quote that makes the release's
 - [ ] If you added a role/capability: tested it against a host project with a sample prompt
 - [ ] Changelog entry added (if user-visible)
 - [ ] PR description includes the test plan
+- [ ] PR description says what [automation or AI agent](#automation-and-ai-agents) took part, or `none`
 
 ## 🆘 Getting help
 

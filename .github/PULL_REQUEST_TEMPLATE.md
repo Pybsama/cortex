@@ -9,6 +9,10 @@ Closes #
 
 <!-- The problem, not the patch. If an ADR covers it, link it. -->
 
+## Automation
+
+<!-- Did an AI tool, an agent or a bot write any part of this pull request, or open it? Name it and say what it did. Otherwise, write `none`. -->
+
 ## Stack
 
 <!-- Delete this section for a standalone pull request. -->
