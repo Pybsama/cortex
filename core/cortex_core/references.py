@@ -110,7 +110,22 @@ def _clean(path: str, before: str = "") -> Optional[str]:
         return None
     path = path.rstrip(".:!?_")            # the sentence's, and an emphasis opened further back
     path = path.split("#", 1)[0]
-    return re.sub(r":\d+(?:[-:]\d+)*$", "", path)
+    return path[:_line_number(path)]
+
+
+def _line_number(path: str) -> int:
+    """Where the line numbers that end ``path`` start — ``:12``, ``:12-20``, ``:12:4`` —, its length without any. Read
+    from the end: a pattern would try again from each colon."""
+    start = end = len(path)
+    while True:
+        digits = end
+        while digits and path[digits - 1].isdecimal():
+            digits -= 1
+        if digits == end or not digits or path[digits - 1] not in ":-":
+            return start
+        end = digits - 1
+        if path[end] == ":":
+            start = end
 
 
 def _roles_on_dispatch(line: str) -> Iterable[str]:

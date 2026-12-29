@@ -15,7 +15,7 @@ from typing import Dict, List, Tuple
 
 Key = Tuple[str, Tuple[str, ...], int]          # path, heading path, occurrence
 
-_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*)$")
 _FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(.*)$")
 
 
@@ -68,7 +68,7 @@ def split_sections(path: str, text: str, cls: str = "docs") -> List[Section]:
             lines.append(line)
             continue
         flush()
-        level, title = len(match.group(1)), match.group(2).strip()
+        level, title = len(match.group(1)), match.group(2).rstrip(" \t").rstrip("#").strip()
         while stack and stack[-1][0] >= level:
             stack.pop()
         stack.append((level, title))

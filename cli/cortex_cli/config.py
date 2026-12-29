@@ -283,6 +283,39 @@ GIT_LOCAL = frozenset({
 })
 
 
+if os.name == "nt":            # Windows looks for a program in the current folder, a project's, before `PATH`
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
+
+def git_program() -> Optional[str]:
+    """The git on ``PATH``, ``None`` without one. Never a program of the folder the command runs in, which a
+    repository can hold: before Python 3.12, ``shutil.which`` looks there first on Windows, whatever the variable
+    above says, and names what it finds from there. A path that is not absolute is no git."""
+    found = shutil.which("git")
+    return found if found is not None and os.path.isabs(found) else None
+
+
+def repository_lookalike(root) -> Optional[str]:
+    """The folder, ``root`` or one above it, that git would take for a repository though it holds no ``.git`` —
+    ``None`` when the nearest repository is a real one, or there is none. Git takes any folder laid out as a bare
+    repository for one, and a project can commit such a folder: its configuration would then name the commands git
+    runs. The test is git's own: a ``HEAD``, and ``objects`` and ``refs`` beside it or where ``commondir`` says. The
+    folders above are those of the path as written and as resolved: on Windows, git climbs the first."""
+    for start in dict.fromkeys((os.path.realpath(root), os.path.abspath(root))):
+        for folder in (start, *map(str, Path(start).parents)):
+            if os.path.isfile(os.path.join(folder, ".git")) or os.path.lexists(os.path.join(folder, ".git", "HEAD")):
+                break
+            there = {name for name in ("HEAD", "commondir", "objects", "refs")
+                     if os.path.lexists(os.path.join(folder, name))}
+            if "HEAD" in there and ("commondir" in there or {"objects", "refs"} <= there):
+                return folder
+    return None
+
+
+# The same refusal, by git itself from 2.38 on: a repository is a ``.git``, or what the environment names.
+NO_LOOKALIKE = ("-c", "safe.bareRepository=explicit")
+
+
 def git_environment() -> Dict[str, str]:
     """The environment git runs in, asked about a project: this process's, without ``GIT_LOCAL``."""
     return {key: value for key, value in os.environ.items() if key.upper() not in GIT_LOCAL}
@@ -303,10 +336,10 @@ def committed(root) -> bool:
     not committed: the developer's own. Git is asked of the root's own repository, without the variables
     that point it at one (``GIT_LOCAL``) — a hook exports ``GIT_DIR``, which would make it another's —
     and of the file's name as written, no pattern."""
-    git = shutil.which("git")
-    if git is not None:
+    git = git_program()
+    if git is not None and repository_lookalike(root) is None:
         try:
-            proc = subprocess.run([git, "-C", str(root), "ls-files", "--error-unmatch", "--",
+            proc = subprocess.run([git, *NO_LOOKALIKE, "-C", str(root), "ls-files", "--error-unmatch", "--",
                                    f":(literal){PROJECT_FILE}"], capture_output=True, timeout=30,
                                   env=git_environment())
         except (OSError, subprocess.SubprocessError):

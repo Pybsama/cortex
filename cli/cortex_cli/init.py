@@ -128,7 +128,7 @@ class Values(NamedTuple):
 
 
 # The Prompt Manager's row of a theme's mapping table: its role, its character, and the card its 📄 link names.
-_CARD_LINK = re.compile(r"\[📄\]\(([^)]+)\)")
+_CARD_LINK = re.compile(r"\[📄\]\(([^)\[]+)\)")            # as the core reads it (`resolver._CHARACTER_LINK`)
 _CHARACTER_NAME = re.compile(r"[^`*|<>\[\]{}\\]+")
 
 
