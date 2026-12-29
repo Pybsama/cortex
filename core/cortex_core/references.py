@@ -58,7 +58,10 @@ _AFTER_ROLE = re.compile(rf"(?:`([^`\n]+)`|(?<![{_PATH_CHAR}])((?:agents/)?roles
 # @Name (role) — the character, in bold or not, then a role in parentheses
 _BEFORE_ROLE = re.compile(rf"(?<![\w@./`])@({_NAME})(?:\*\*|__)?\s*\(\s*`?({_SLUG}(?:/{_SLUG})?)`?\s*\)")
 _ALIAS = re.compile(r"(?<![\w@./])@([A-Za-z][A-Za-z0-9_-]*)")
-_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+# A URL in a Markdown link label or badge ends before the next destination.
+_URL = re.compile(r"""(?<![\w+.-])[a-zA-Z][a-zA-Z0-9+.-]*://(?:(?!\]\()[^\s<>`"|])+""")
+_QUOTE = re.compile(r"^[ \t]*(?:>[ \t]*)*")
+_FENCE = re.compile(r"`{3,}|~{3,}")
 
 
 class Reference(NamedTuple):
@@ -78,17 +81,19 @@ def prose_lines(text: str) -> List[str]:
     and closes no fence."""
     # HTML comments, each character but the line breaks made a space
     text = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: re.sub(r"[^\n]", " ", m.group()), text, flags=re.DOTALL)
-    lines, fence = [], None
+    lines, fence, depth = [], None, 0
     for line in text.split("\n"):
-        opened = _FENCE.match(line)
-        if fence is None and opened:
-            fence = opened.group(1)
-            lines.append("")
-        elif fence is not None:
-            closing = _FENCE.match(line)
-            if closing and closing.group(1)[0] == fence[0] and len(closing.group(1)) >= len(fence) \
-                    and not line.strip()[len(closing.group(1)):].strip():
+        prefix = _QUOTE.match(line).group()
+        quote = prefix.count(">")
+        if fence is not None and quote < depth:  # A code block cannot outlast its quote.
+            fence = None
+        marker = _FENCE.match(line, len(prefix))
+        if fence is not None:
+            if quote == depth and marker and marker.group().startswith(fence) and not line[marker.end():].strip():
                 fence = None
+            lines.append("")
+        elif marker:
+            fence, depth = marker.group(), quote
             lines.append("")
         else:
             lines.append(line)
@@ -132,6 +137,7 @@ def references(text: str, role_exists) -> List[Reference]:
             found.append(Reference(number, kind, name))
 
     for number, line in enumerate(prose_lines(text), 1):
+        line = _URL.sub(" ", line)  # A query or fragment can name a path, too.
         for match in _SPEC.finditer(line):
             path = _clean(f"cortex/{match.group(1)}{match.group(2)}", line[:match.start()])
             if path is not None:

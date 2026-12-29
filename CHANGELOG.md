@@ -7,6 +7,10 @@ release note under [`changelog/`](changelog/).
 
 ## [Unreleased]
 
+### Fixed
+- **`cortex validate` skips paths in URLs and in fenced code inside blockquotes** ([#439](https://github.com/xod-labs/cortex/issues/439)). A query, fragment or quoted example could trigger `REFERENCE_NOT_FOUND` and fail `--strict`.
+- **`cortex sync` keeps `cortex.local.toml` readable** ([#439](https://github.com/xod-labs/cortex/issues/439)). Recording the theme no longer splits a folder name or a comment at a Unicode line separator. The final file is checked before it is written.
+
 ## [1.11.0] - 2026-12-28 — There Was a Point to This Story _(Released)_
 [Full notes](changelog/1.11.0.md)
 
