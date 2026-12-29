@@ -19,9 +19,10 @@ name: memory publish
 # Wheels and image are attested, never attached to the release: it is immutable, and the guard
 # expects its seven assets. A failed run burns nothing: run it again; it skips what is there.
 #
-# Prerequisites a maintainer sets outside the repository (docs/memory/publishing.md): the names
-# reserved on PyPI and TestPyPI, a trusted publisher on each naming this file and the `pypi`
-# environment, that environment admitting the release tags, the image's package made public.
+# Prerequisites a maintainer sets outside the repository (docs/memory/publishing.md): on PyPI and on
+# TestPyPI, a trusted publisher naming this file and the `pypi` environment, in the settings of
+# `xodlabs-cortex-core` and, pending, for `xodlabs-cortex-memory`; that environment admitting the
+# release tags; the image's package made public.
 on:
   release:
     types: [published]
