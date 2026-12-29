@@ -46,12 +46,12 @@ class SilentRemoteTest(unittest.TestCase):
         """Git is stopped at the limit, not the process it asks the remote with: its connection would stay
         open for as long as the remote is silent."""
         root = support.repository(self.base / "r", {"docs/a.md": "# A"}, origin=f"http://{self.at}/r.git")
-        with self.assertRaises(push.RemoteSilent):
-            push.remote_commit(str(root), "main")
+        with mock.patch.object(push, "REMOTE_TIMEOUT", 5), self.assertRaises(push.RemoteSilent):
+            push.remote_commit(str(root), "main")              # 5 s: a slow machine has the time to connect
         self.silent.settimeout(10)
         asked, _ = self.silent.accept()
         with asked:
-            asked.settimeout(60)                               # it ends 11 s after it asked
+            asked.settimeout(60)                               # it ends 15 s after it asked
             try:
                 while asked.recv(4096):
                     pass
