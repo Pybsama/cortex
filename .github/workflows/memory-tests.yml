@@ -127,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No macOS on a stack's pull request, whose release branch runs it at each merge, nor in the merge
+        # No macOS on a stack's pull request, whose release branch runs it, nor in the merge
         # queue, which a job no runner takes puts the pull request out of (ADR-009 §3.10, #450).
         include: >-
           ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'pull_request' &&
@@ -170,7 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No macOS on a stack's pull request, whose release branch runs it at each merge, nor in the merge
+        # No macOS on a stack's pull request, whose release branch runs it, nor in the merge
         # queue, which a job no runner takes puts the pull request out of (ADR-009 §3.10, #450).
         include: >-
           ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'pull_request' &&

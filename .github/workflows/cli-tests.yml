@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         # 3.11 is the floor cli/pyproject.toml declares, for tomllib.
-        # No macOS on a stack's pull request, whose release branch runs it at each merge, nor in the merge
+        # No macOS on a stack's pull request, whose release branch runs it, nor in the merge
         # queue, which a job no runner takes puts the pull request out of (ADR-009 §3.10, #450).
         include: >-
           ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'pull_request' &&
