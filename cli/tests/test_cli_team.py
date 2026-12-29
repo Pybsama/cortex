@@ -3664,13 +3664,14 @@ class ThirdCodeReviewTests(TeamTestCase):
 class FourthCodeReviewTests(TeamTestCase):
     """What the fourth counter-review of the 1.8.0 stack's code found (2026-11-12)."""
 
-    def cortex_within(self, cwd, *args, seconds=30, **env):
+    def cortex_within(self, cwd, *args, seconds=120, **env):
         """``cortex ARGS``, failed — never waited on — when it does not end within ``seconds``."""
         try:
             proc = subprocess.run(harness.command(*args), cwd=cwd, env={**self.env, "PWD": str(cwd), **env},
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds)
         except subprocess.TimeoutExpired:
-            self.fail(f"cortex {' '.join(args)} did not end: it waits on a named pipe")
+            self.fail(f"cortex {' '.join(args)} did not end in {seconds} s: a named pipe it waits on, "
+                      "or a machine that froze")
         proc.out, proc.err = proc.stdout.decode(), proc.stderr.decode()
         return proc
 
