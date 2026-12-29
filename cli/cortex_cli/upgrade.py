@@ -36,7 +36,6 @@ import argparse
 import errno
 import io
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -1755,11 +1754,17 @@ def _put_back(before: Dict[Path, Optional[bytes]], root: str, err: TextIO) -> Li
 
 def _git(root: str, *args: str, timeout: Optional[float] = 30) -> subprocess.CompletedProcess:
     """``git -C root ARGS``, its answer whatever its exit code. ``UpgradeError`` when git cannot be run."""
-    git = shutil.which("git")
+    git = config.git_program()
     if git is None:
         raise UpgradeError("git is not on PATH")
+    lookalike = config.repository_lookalike(root)
+    if lookalike is not None:
+        raise UpgradeError(f"{display(lookalike)} is laid out as a git repository and holds no .git: git would take its "
+                           "configuration, and run the commands it names. Git is not asked there")
+    # A commit and a checkout run the developer's hooks, which would inherit the setting: `_work_tree` was asked first.
+    refused = () if args[0] in ("commit", "checkout") else config.NO_LOOKALIKE
     try:
-        return subprocess.run([git, "-C", root, *args], capture_output=True, encoding="utf-8", errors="replace",
+        return subprocess.run([git, "-C", root, *refused, *args], capture_output=True, encoding="utf-8", errors="replace",
                               stdin=subprocess.DEVNULL, timeout=timeout, env=sync.git_environment())
     except (OSError, subprocess.SubprocessError) as error:
         raise UpgradeError(f"git {args[0]} could not run — {error}")
@@ -1772,7 +1777,8 @@ def _literal(paths: List[str]) -> List[str]:
 
 def _failed(proc: subprocess.CompletedProcess) -> UpgradeError:
     """A git that failed, with what it said."""
-    return UpgradeError(f"git {proc.args[3]} failed — {(proc.stderr or proc.stdout).strip() or proc.returncode}")
+    command = next(arg for arg in proc.args[3:] if arg not in config.NO_LOOKALIKE)
+    return UpgradeError(f"git {command} failed — {(proc.stderr or proc.stdout).strip() or proc.returncode}")
 
 
 def _git_ok(root: str, *args: str, timeout: Optional[float] = 30) -> subprocess.CompletedProcess:
@@ -2591,12 +2597,16 @@ def run(args: List[str]) -> int:
         parser.error("--message is the message of --commit's commit: give --commit too")
     if options.commit and not options.message.strip():
         parser.error("--message is empty, and git commits no empty message")
-    if (options.branch is not None or options.commit) and shutil.which("git") is None:
+    if (options.branch is not None or options.commit) and config.git_program() is None:
         flags = " and ".join(flag for flag, given in (("--branch", options.branch is not None),
                                                       ("--commit", options.commit)) if given)
         return sync.failed("cortex upgrade", f"{flags} {'run' if ' and ' in flags else 'runs'} git, which is not on "
                                              "PATH — nothing was changed")
-    if options.branch is not None and not _branch_name(options.branch):
+    try:
+        named = options.branch is None or _branch_name(options.branch)
+    except UpgradeError as error:
+        return sync.failed("cortex upgrade", f"{error} — nothing was changed")
+    if not named:
         parser.error(f"--branch {shown(options.branch)} is no branch name git takes")
     message = options.message if options.commit else None
     try:

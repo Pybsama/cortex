@@ -222,14 +222,14 @@ git_environment = config.git_environment
 
 
 def _git(root: str, *args: str, optional_locks: bool = True) -> Optional[subprocess.CompletedProcess]:
-    git = shutil.which("git")
-    if git is None:
+    git = config.git_program()
+    if git is None or config.repository_lookalike(root) is not None:
         return None
     # Without optional locks through the environment, not --no-optional-locks: a git before 2.15 refuses the
     # option, and ignores the variable.
     env = git_environment() if optional_locks else {**git_environment(), "GIT_OPTIONAL_LOCKS": "0"}
     try:
-        return subprocess.run([git, "-C", root, *args], capture_output=True, encoding="utf-8", errors="replace",
+        return subprocess.run([git, *config.NO_LOOKALIKE, "-C", root, *args], capture_output=True, encoding="utf-8", errors="replace",
                               timeout=30, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1468,7 +1468,13 @@ def gitignore_lines(text: str) -> List[str]:
     add alike."""
     text = text[1:] if text.startswith("\ufeff") else text            # one, as git skips: a second is text
     lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
-    return [re.sub(r"(?<!\\) +$", "", line) for line in lines]
+    return [_unpadded(line) for line in lines]
+
+
+def _unpadded(line: str) -> str:
+    """``line`` without its trailing spaces, but the first when a backslash escapes it."""
+    bare = line.rstrip(" ")
+    return bare + " " if bare.endswith("\\") and bare != line else bare
 
 
 _GLOB = re.compile(r"[*?\[\\]")
@@ -1624,14 +1630,16 @@ def git_ignores(root: Path, name: str) -> Optional[bool]:
     """git's own answer, whether it ignores ``name`` in the project: ``None`` when there is no git to ask, or it
     refuses the repository — its owner, say — or there is none, or it would wait on a .gitignore that is no file, or
     it did not answer in time, in this repository, once already."""
-    git = shutil.which("git")
-    if git is None or not_a_file(root / ".gitignore"):     # a named pipe there: git would wait on it
+    git = config.git_program()
+    if git is None or config.repository_lookalike(root) is not None:
+        return None
+    if not_a_file(root / ".gitignore"):                    # a named pipe there: git would wait on it
         return None
     repository = _repository_of(Path(os.path.abspath(root)))
     if repository in _TIMED_OUT:
         return None
     try:
-        proc = subprocess.run([git, "-C", str(root), "check-ignore", "-q", "--", name],
+        proc = subprocess.run([git, *config.NO_LOOKALIKE, "-C", str(root), "check-ignore", "-q", "--", name],
                               capture_output=True, timeout=GIT_TIMEOUT, env=git_environment())
     except subprocess.TimeoutExpired:
         _TIMED_OUT.add(repository)
