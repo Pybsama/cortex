@@ -79,8 +79,9 @@ class RemoteSilent(Exception):
 
 def _ask_remote(root: str, *args: str) -> str:
     """What ``git ls-remote ARGS`` prints, nothing when it fails. Past the limit, git is stopped, and what
-    it started is left: its output goes to a file, since that process would hold a pipe open. Over HTTP it
-    ends by itself, soon after."""
+    it started is left: its output goes to a file, since that process would hold a pipe open. It
+    ends by itself: over HTTP, about ten seconds later once connected, and within five minutes when the
+    connection or its TLS handshake is what hangs; over SSH, when its connection does."""
     with tempfile.TemporaryFile() as out:
         try:
             done = git(root, "-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={REMOTE_TIMEOUT + 10}",
