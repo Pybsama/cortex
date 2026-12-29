@@ -43,13 +43,14 @@ class GitProgramTests(unittest.TestCase):
 
     def lookalike(self, folder):
         """``folder`` as a repository could commit it: a bare repository's files, and a command in its
-        configuration, which git runs to list the files that changed."""
+        configuration, which git runs to list the files that changed: the shell's own, since git is alone on the
+        PATH of these tests where no other program is in its folder, as on macOS."""
         (folder / "objects").mkdir(parents=True)
         (folder / "refs" / "heads").mkdir(parents=True)
         (folder / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         (folder / "config").write_text(
             "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
-            f"\tworktree = {folder.as_posix()}\n\tfsmonitor = \"touch '{self.ran.as_posix()}'; false\"\n", encoding="utf-8")
+            f"\tworktree = {folder.as_posix()}\n\tfsmonitor = \": > '{self.ran.as_posix()}'; false\"\n", encoding="utf-8")
 
     @unittest.skipUnless(GIT, "needs git")
     def test_a_folder_laid_out_as_a_repository_is_never_asked(self):
