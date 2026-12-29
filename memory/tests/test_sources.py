@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "memory"))
 sys.path.insert(0, str(ROOT / "core"))
 
+from cortex_memory import sources                                                            # noqa: E402
 from cortex_memory.sources import (SourceError, Tree, _links, commit_tree, local_source,       # noqa: E402
                                    normalise_remote, project_sources, select, source_for, working_tree)
 
@@ -585,6 +586,24 @@ class WorkspaceTest(unittest.TestCase):
         (self.root / "api" / "project-overview.md").write_bytes(b"<!-- @alias: caf\xe9 -->")      # Latin-1
         (self.root / "cortex.local.toml").write_bytes(b"# caf\xe9")
         self.assertTrue(project_sources(self.root, environ=self.env))
+
+    def test_git_is_asked_no_more_of_a_deeper_link(self):
+        base, asked = Path(self.tmp.name).resolve(), []
+        write(base / "outside", {"roles/r.md": "# Role"})
+        root = repo(base / "deep", "git@github.com:org/deep.git", {"docs/a.md": "# A"})
+
+        def count(folder):
+            write(root, {"cortex.toml": f'agents = "{folder}/team"\n', f"{folder}/x.md": "# X"})
+            link(base / "outside", root / folder / "team")
+            with mock.patch.object(sources, "git", side_effect=lambda *args, git=sources.git, **how: git(*args, **how)) as git:
+                found = [p.source.id for p in project_sources(root, environ=self.env)]
+            self.assertIn((base / "outside").as_posix(), found)
+            asked.append(git.call_count)
+        if not LINKS:
+            self.skipTest("a link needs a privilege here")
+        count("a")
+        count("/".join("bcdefghijklm"))
+        self.assertEqual(asked[0], asked[1])
 
     @unittest.skipUnless(sys.platform == "linux", "the other systems' names are text")
     def test_a_name_that_is_not_utf_8_is_skipped_and_said(self):

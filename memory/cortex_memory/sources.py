@@ -132,9 +132,12 @@ def repository_root(path: Path) -> Optional[Path]:
     """The top of the git repository holding ``path``, or ``None``: the nearest folder that holds a
     ``.git``. Git is asked of that one alone: it takes any folder laid out as a bare repository for
     one, and a project can commit such a folder, whose configuration names another or a command."""
+def _holds_git(folder: Path) -> bool:
+    return os.path.isfile(folder / ".git") or os.path.lexists(folder / ".git" / "HEAD")
+
+
     start = (path if os.path.isdir(path) else path.parent).resolve()
-    top = next((p for p in (start, *start.parents)
-                if os.path.isfile(p / ".git") or os.path.lexists(p / ".git" / "HEAD")), None)
+    top = next(filter(_holds_git, (start, *start.parents)), None)
     try:
         inside = git(top, "rev-parse", "--is-inside-work-tree").stdout.strip() if top else b"false"
     except OSError:                                       # no git on this machine: every folder is a local one
@@ -601,7 +604,8 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
         # past a link of the developer's, `..` goes where the file that writes it says
         for path in links if links and ".." not in folder.parts else [*links, root / by]:
             # each repository that holds it is asked: one can track a file below the `.git` of another
-            holders = {repository_root(at) for at in path.parents if at == top or top in at.parents}
+            holders = {repository_root(at) for at in path.parents
+                       if at == top or top in at.parents and _holds_git(at)}
             if any(_tracked(path, holder) for holder in holders if holder is not None):
                 log.warning("%s is not read: %s, which the repository tracks, leads out of the project", folder,
                             Path(os.path.relpath(path, root)).as_posix())
