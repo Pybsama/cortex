@@ -24,7 +24,7 @@ from typing import List, Optional
 # Separator inserted between base and overlays of the SAME additive layer.
 ADDITIVE_SEPARATOR = "\n\n"
 
-_CHARACTER_LINK = re.compile(r"\[📄\]\(([^)]+)\)")
+_CHARACTER_LINK = re.compile(r"\[📄\]\(([^)\[]+)\)")           # no `[`: each start of a link would read to the end
 
 
 class MergeSemantic(str, Enum):

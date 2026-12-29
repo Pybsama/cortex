@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -33,6 +34,13 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(keys, [
             ("f.md", (), 0), ("f.md", ("A",), 0), ("f.md", ("A", "B"), 0),
             ("f.md", ("A", "B"), 1), ("f.md", ("C",), 0), ("f.md", ("C", "B"), 0)])
+
+    def test_a_heading_is_read_in_the_time_of_its_length(self):
+        for line, heading in (("## B ## ", "B"), ("# C #", "C"), ("# a # #", "a #"), ("# ###", ""), ("#\t D\t#", "D"),
+                              ("# a" + " " * 100_000 + "x", "a" + " " * 100_000 + "x")):
+            began = time.monotonic()
+            self.assertEqual(split_sections("f.md", line + "\ntext\n")[0].heading, (heading,))
+            self.assertLess(time.monotonic() - began, 5)
 
     def test_a_heading_in_a_fence_is_text(self):
         text = "# A\n```bash\n# not a heading\n```\n~~~\n## nor this\n~~~\n# B\n"
