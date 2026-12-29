@@ -21,6 +21,7 @@ from cortex_memory.sources import (SourceError, Tree, _links, commit_tree, local
                                    normalise_remote, project_sources, select, source_for, working_tree)
 
 ONE = "github.com/xod-labs/cortex"
+NESTED = "x = " + "[" * 50_000
 
 
 class RemotesTest(unittest.TestCase):
@@ -71,7 +72,7 @@ class RemotesTest(unittest.TestCase):
 
 
 def tree(files):
-    return Tree(files, lambda p: files[p].encode("utf-8"))
+    return Tree(files, lambda p, limit=None: files[p].encode("utf-8"))
 
 
 class SelectTest(unittest.TestCase):
@@ -125,6 +126,12 @@ class SelectTest(unittest.TestCase):
     def test_a_file_is_in_one_class(self):
         found = select(tree({"cortex-memory.toml": 'docs = ["."]', "agents/roles/r.md": "r", "readme.md": "x"}))
         self.assertEqual(dict(found.files), {"agents/roles/r.md": "cascade", "readme.md": "docs"})
+
+    def test_settings_nested_too_deep_do_not_parse(self):
+        with self.assertRaisesRegex(SourceError, "cortex-memory.toml: its values are nested too deep"):
+            select(tree({"cortex-memory.toml": NESTED}))
+        found = select(tree({"cortex.toml": NESTED, "agents/roles/r.md": "r"}))
+        self.assertEqual(dict(found.files), {"agents/roles/r.md": "cascade"})
 
     def test_a_folder_outside_the_repository_is_refused(self):
         for value in ('"../x"', '"/etc"', '"a/../../b"', '"C:/x"', '"a\\\\b"', '""', "3"):
@@ -468,6 +475,10 @@ class WorkspaceTest(unittest.TestCase):
             with self.subTest(name, held="read"):
                 write(root, {name: text})
                 read = view(root)
+            if name != "svc/project-overview.md":
+                with self.subTest(name, held="nested too deep"):
+                    write(root, {name: '{"version": ' + "[" * 50_000 if name == ".synced" else NESTED})
+                    self.assertNotEqual(view(root), read)
             with self.subTest(name, held="large"):
                 write(root, {name: text + "\n" * (1 << 20)})
                 (self.assertEqual if name.endswith(".md") else self.assertNotEqual)(view(root), read)
@@ -586,6 +597,37 @@ class WorkspaceTest(unittest.TestCase):
         (self.root / "api" / "project-overview.md").write_bytes(b"<!-- @alias: caf\xe9 -->")      # Latin-1
         (self.root / "cortex.local.toml").write_bytes(b"# caf\xe9")
         self.assertTrue(project_sources(self.root, environ=self.env))
+
+    def test_settings_too_large_are_not_read(self):
+        root = repo(Path(self.tmp.name) / "large", "git@github.com:org/large.git", {"agents/roles/r.md": "# R"})
+        source = source_for(root, self.env)
+        for name in ("cortex-memory.toml", "cortex.toml"):
+            write(root, {name: "#" * (1 << 20)})
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "as large as may be")
+            for held in (working_tree(source), commit_tree(source, "HEAD")):
+                self.assertEqual(dict(select(held).files), {"agents/roles/r.md": "cascade"})
+            write(root, {name: "#" * ((1 << 20) + 1)})
+            git(root, "commit", "-q", "-a", "-m", "larger")
+            for held in (working_tree(source), commit_tree(source, "HEAD")):
+                with self.subTest(name, tree=held):
+                    if name == "cortex.toml":                          # as one that does not parse: the default is read
+                        self.assertEqual(dict(select(held).files), {"agents/roles/r.md": "cascade"})
+                    else:
+                        with self.assertRaisesRegex(SourceError, "cortex-memory.toml: it is larger than 1 MiB"):
+                            select(held)
+            git(root, "rm", "-q", name)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "this system has no named pipe in a folder")
+    def test_a_pipe_is_never_opened_and_said(self):
+        root = Path(self.tmp.name) / "pipes"
+        write(root, {"docs/a.md": "# A"})
+        for name in ("docs/p.md", "docs/p.txt", "cortex-memory.toml"):
+            os.mkfifo(root / name)
+        held = working_tree(source_for(root, self.env))
+        self.assertEqual(held.paths, ["docs/a.md"])                    # opened, one would hold this test
+        why = "it is no regular file, and is never opened"
+        self.assertEqual(select(held).skipped, [("cortex-memory.toml", why), ("docs/p.md", why)])
 
     def test_git_is_asked_no_more_of_a_deeper_link(self):
         base, asked = Path(self.tmp.name).resolve(), []

@@ -50,6 +50,10 @@ class SourceError(ValueError):
     """A source that cannot be read as written: the message names the file and what to change."""
 
 
+class Unparsed(SourceError):
+    """A file of settings that is there and does not parse: one too large, or nested too deep, too."""
+
+
 # -- remotes -----------------------------------------------------------------------------------
 
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$")
@@ -128,14 +132,14 @@ def _git(root: Path, *args: str) -> Optional[str]:
     return done.stdout if done.returncode == 0 else None
 
 
-def repository_root(path: Path) -> Optional[Path]:
-    """The top of the git repository holding ``path``, or ``None``: the nearest folder that holds a
-    ``.git``. Git is asked of that one alone: it takes any folder laid out as a bare repository for
-    one, and a project can commit such a folder, whose configuration names another or a command."""
 def _holds_git(folder: Path) -> bool:
     return os.path.isfile(folder / ".git") or os.path.lexists(folder / ".git" / "HEAD")
 
 
+def repository_root(path: Path) -> Optional[Path]:
+    """The top of the git repository holding ``path``, or ``None``: the nearest folder that holds a
+    ``.git``. Git is asked of that one alone: it takes any folder laid out as a bare repository for
+    one, and a project can commit such a folder, whose configuration names another or a command."""
     start = (path if os.path.isdir(path) else path.parent).resolve()
     top = next(filter(_holds_git, (start, *start.parents)), None)
     try:
@@ -204,7 +208,7 @@ def _copied_version(path: Path) -> Optional[str]:
     """The version of the copy of a release at ``path``; ``None`` for any other folder."""
     try:
         version = json.loads(_small(path / SPEC_COPY).decode("utf-8")).get("version")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return None
     return version if isinstance(version, str) and version else None
 
@@ -254,13 +258,15 @@ def _is_text(name: str) -> bool:
 
 class Tree:
     """A source's files, as relative posix paths, and how to read one. A copy of the spec in it is
-    left out: it is a source of its own. So is a name that is not UTF-8, which no point can hold:
-    ``unnamed`` lists them, to be said."""
+    left out: it is a source of its own. So is a name that is not UTF-8, which no point can hold.
+    ``left_out`` lists those names, and what the caller left out, each with why, to be said. ``read``
+    takes a path, and the bytes a file may hold when it is bounded: past them, it is ``Unparsed``."""
 
-    def __init__(self, paths: Iterable[str], read: Callable[[str], bytes]):
+    def __init__(self, paths: Iterable[str], read: Callable[..., bytes], left_out: Iterable[Tuple[str, str]] = ()):
         listed = set(paths)
         paths = {p for p in listed if _is_text(p)}
-        self.unnamed = sorted(p.encode("utf-8", "replace").decode() for p in listed - paths)
+        self.left_out = sorted([*left_out, *((p, "its name is not UTF-8, and is never read") for p in listed - paths)])
+        self.left_out = [(p.encode("utf-8", "replace").decode(), why) for p, why in self.left_out]
         copies = tuple(p[:-len(SPEC_COPY)] for p in paths if p.endswith("/" + SPEC_COPY))
         self.paths = sorted(p for p in paths if not p.startswith(copies))
         self._read = read
@@ -270,6 +276,15 @@ class Tree:
 
     def text(self, path: str) -> str:
         return self.read(path).decode("utf-8-sig", errors="replace")      # a byte order mark is no text
+
+    def settings(self, path: str) -> Dict[str, object]:
+        """A TOML file's keys, or ``Unparsed``."""
+        try:
+            return tomllib.loads(self._read(path, _SMALL).decode("utf-8-sig", errors="replace"))
+        except tomllib.TOMLDecodeError as error:
+            raise Unparsed(f"{path}: {error}") from None
+        except RecursionError:
+            raise Unparsed(f"{path}: its values are nested too deep") from None
 
     def has(self, path: str) -> bool:
         return path in self._set
@@ -294,8 +309,10 @@ def _is_link(path: Path) -> bool:
         return False
 
 
-def _walk(root: Path, skip_repositories: bool) -> List[str]:
-    found = []
+def _walk(root: Path, skip_repositories: bool) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """The files below ``root``, and what has a file's name and is none, a named pipe say: opened, it could
+    be waited on with no end."""
+    found, left_out = [], []
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath)
         keep = []
@@ -308,9 +325,15 @@ def _walk(root: Path, skip_repositories: bool) -> List[str]:
             keep.append(name)
         dirnames[:] = keep
         for name in sorted(filenames):
-            if not _is_link(here / name):
-                found.append((here / name).relative_to(root).as_posix())
-    return found
+            if _is_link(here / name):
+                continue
+            path = (here / name).relative_to(root).as_posix()
+            with contextlib.suppress(OSError):            # gone, or out of reach: reading it says so
+                if not stat.S_ISREG(os.lstat(here / name).st_mode):
+                    left_out.append((path, "it is no regular file, and is never opened"))
+                    continue
+            found.append(path)
+    return found, left_out
 
 
 #: The files of the cascade, at any depth, as git's pathspecs; and what tells a copy of the spec.
@@ -358,21 +381,25 @@ def working_tree(source: Source) -> Tree:
     """A source's files on disk: a repository's tracked and untracked files, ignored ones left out;
     a local folder's files, its nested repositories left out — at the root of a repository that has
     a source of its own, those of the cascade it ignores —; a spec's whole folder."""
-    root = Path(source.root)
+    root, left_out = Path(source.root), []
     if source.kind == "git":
         paths = _unlinked(root, _listed(root, "--cached", "--others"))
     elif source.kind == "local" and _repository(root)[1] is not None and not (root / SPEC_COPY).is_file():
         paths = _ignored(root)
     else:
-        paths = _walk(root, skip_repositories=source.kind == "local")
+        paths, left_out = _walk(root, skip_repositories=source.kind == "local")
 
-    def read(rel: str) -> bytes:
+    def read(rel: str, limit: Optional[int] = None) -> bytes:
         try:
-            return (root / rel).read_bytes()
+            with open(root / rel, "rb") as handle:
+                data = handle.read(-1 if limit is None else limit + 1)
         except OSError as error:
             raise SourceError(f"{rel} cannot be read — {error.strerror or error}") from None
+        if limit is not None and len(data) > limit:
+            raise Unparsed(f"{rel}: it is larger than {limit >> 20} MiB, and is not read")
+        return data
 
-    return Tree(paths, read)
+    return Tree(paths, read, left_out)
 
 
 def commit_tree(source: Source, commit: str) -> Tree:
@@ -383,7 +410,9 @@ def commit_tree(source: Source, commit: str) -> Tree:
     if listed is None:
         raise SourceError(f"{source.id}: commit {commit} is not in {root}")
 
-    def read(rel: str) -> bytes:
+    def read(rel: str, limit: Optional[int] = None) -> bytes:
+        if limit is not None and int(_git(root, "cat-file", "-s", f"{commit}:{rel}") or 0) > limit:
+            raise Unparsed(f"{rel}: it is larger than {limit >> 20} MiB, and is not read")
         done = git(root, "show", f"{commit}:{rel}")
         if done.returncode:
             raise SourceError(f"{source.id}: git cannot read {rel} of the commit {commit}")
@@ -417,10 +446,7 @@ def memory_settings(tree: Tree) -> Dict[str, List[str]]:
     """The repository's ``cortex-memory.toml``, checked: ``docs`` and ``cascade``, folders of it."""
     if not tree.has(MEMORY_FILE):
         return {}
-    try:
-        data = tomllib.loads(tree.text(MEMORY_FILE))
-    except tomllib.TOMLDecodeError as error:
-        raise SourceError(f"{MEMORY_FILE}: {error}") from None
+    data = tree.settings(MEMORY_FILE)
     unknown = sorted(set(data) - {"docs", "cascade"})
     if unknown:
         raise SourceError(f"{MEMORY_FILE}: unknown key {unknown[0]!r} — it takes `docs` and `cascade`")
@@ -438,8 +464,8 @@ def _renamed_team_folder(tree: Tree) -> Optional[str]:
     if not tree.has(PROJECT_FILE):
         return None
     try:
-        value = tomllib.loads(tree.text(PROJECT_FILE)).get("agents")
-    except tomllib.TOMLDecodeError:
+        value = tree.settings(PROJECT_FILE).get("agents")
+    except Unparsed:
         return None
     try:
         return _checked_folder(value, PROJECT_FILE, "agents") if isinstance(value, str) else None
@@ -476,7 +502,7 @@ def select(tree: Tree, docs: Optional[Sequence[str]] = None) -> Selection:
         roots.add(".")
 
     classes: Dict[str, str] = {}
-    skipped = [(p, "its name is not UTF-8, and is never read") for p in tree.unnamed if p.endswith(MARKDOWN)]
+    skipped = [(p, why) for p, why in tree.left_out if p.endswith(MARKDOWN) or p == MEMORY_FILE]
     for path in markdown:
         name = path.rsplit("/", 1)[-1]
         if name in CONTEXT_FILES:
@@ -531,7 +557,7 @@ def _alias(service: Path) -> str:
 def _spec_folder(root: Path) -> Optional[Path]:
     try:
         spec = tomllib.loads(_small(root / LOCAL_FILE).decode("utf-8")).get("spec")
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         spec = None
     if isinstance(spec, str) and spec:
         folder = Path(spec) if Path(spec).is_absolute() else root / spec
@@ -646,7 +672,7 @@ def project_sources(project_root: Path, extra: Sequence[Path] = (),
     if spec is not None:
         add(source_for(spec, environ), "spec")
     agents = None
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, RecursionError):
         _small(root / PROJECT_FILE)                       # the core's reader takes a file of any size
         agents = loose_agents(str(root))
     team = root / (agents if isinstance(agents, str) and agents else "agents")

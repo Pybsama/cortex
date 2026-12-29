@@ -17,7 +17,7 @@ SOURCE = Source("github.com/org/x", "git", "/x", "local:/x")
 
 
 def tree(files):
-    return Tree(files, lambda p: files[p].encode("utf-8"))
+    return Tree(files, lambda p, limit=None: files[p].encode("utf-8"))
 
 
 class IndexerTest(unittest.TestCase):
@@ -118,7 +118,7 @@ class IndexerTest(unittest.TestCase):
         self.indexer.index(SOURCE, tree(self.files))
         held = self.ids()
 
-        def fails(path):
+        def fails(path, limit=None):
             raise SourceError(path)
         with self.assertRaises(SourceError):
             self.indexer.index(SOURCE, Tree(self.files, fails), rebuild=True)
