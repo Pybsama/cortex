@@ -38,7 +38,10 @@ These steps are taken in the services' settings, never in the repository. Each i
 step:
 
 1. **Have `xodlabs-cortex-core` exist on the index.** On PyPI it does, since #86. On TestPyPI, upload a
-   placeholder by hand, once.
+   placeholder by hand, once: the empty wheel, version `0.0.0`, that the step *Build the placeholder of
+   its name* of `.github/workflows/pypi.yml` builds, run at the root with `DISTRIBUTION=core` and
+   `GITHUB_OUTPUT=/dev/null`, then `python3 -m twine upload --repository testpypi dist/*.whl`, with a
+   token of a TestPyPI account.
 2. **Add the trusted publisher to that project's settings**, on PyPI and on TestPyPI. It names:
    - the repository: `xod-labs/cortex`;
    - the workflow: `memory-publish.yml`;
