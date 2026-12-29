@@ -13,6 +13,7 @@ no commit.
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -23,6 +24,8 @@ from .sources import (ProjectSource, Source, commit_tree, cortex_home, extra_sou
                       source_for, spec_version_of, working_tree)
 
 RETRIES = 3
+#: The seconds a remote has to answer: a passphrase may be typed meanwhile.
+REMOTE_TIMEOUT = 60
 PROJECT_FILES = ("cortex.toml", "cortex.local.toml")
 
 
@@ -70,12 +73,31 @@ def _git(root: str, *args: str) -> subprocess.CompletedProcess:
     return git(root, *args, encoding="utf-8", errors="replace")
 
 
+class RemoteSilent(Exception):
+    """A remote that did not answer in ``REMOTE_TIMEOUT``."""
+
+
+def _ask_remote(root: str, *args: str) -> str:
+    """What ``git ls-remote ARGS`` prints, nothing when it fails. Past the limit, git is stopped, and what
+    it started is left: its output goes to a file, since that process would hold a pipe open. Over
+    HTTP it ends by itself, about ten seconds later once connected, and within five minutes when the
+    connection or its TLS handshake is what hangs. Over SSH it stays for as long as its connection: nothing
+    here ends it when the remote keeps that open and says nothing."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            done = git(root, "-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={REMOTE_TIMEOUT + 10}",
+                       "ls-remote", *args, stdout=out, stderr=subprocess.DEVNULL, timeout=REMOTE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise RemoteSilent from None
+        out.seek(0)
+        return out.read().decode("utf-8", errors="replace") if done.returncode == 0 else ""
+
+
 def default_branch(root: str) -> Optional[str]:
     done = _git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
     if done.returncode == 0 and done.stdout.strip().startswith("origin/"):
         return done.stdout.strip()[len("origin/"):]
-    done = _git(root, "ls-remote", "--symref", "origin", "HEAD")
-    for line in done.stdout.splitlines():
+    for line in _ask_remote(root, "--symref", "origin", "HEAD").splitlines():
         if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
             return line[len("ref: refs/heads/"):-len("\tHEAD")]
     return None
@@ -85,7 +107,7 @@ def remote_commit(root: str, branch: str) -> Optional[str]:
     """The ref's commit on the remote, asked now and not fetched: an IDE's fetch or another push would
     write the same ``FETCH_HEAD``, where another branch's commit could then be read."""
     name = f"refs/heads/{branch}"                                 # git also lists the refs that end with it
-    lines = _git(root, "ls-remote", "origin", name).stdout.splitlines()
+    lines = _ask_remote(root, "origin", name).splitlines()
     return next((line.split("\t")[0] for line in lines if line.endswith(f"\t{name}")), None)
 
 
@@ -121,6 +143,15 @@ def listing(tree, *, keep: Dict[Tuple, Tuple[str, str]]) -> List[dict]:
 
 def push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str], None]) -> str:
     """Push one source; returns what happened, in a word: pushed, skipped, or up to date."""
+    try:
+        return _push_source(client, source, ref=ref, echo=echo)
+    except RemoteSilent:
+        echo(f"{source.id}: skipped — its remote did not answer in {REMOTE_TIMEOUT} s: "
+             f"`git -C {source.root} ls-remote origin` asks it again")
+        return "skipped"
+
+
+def _push_source(client: Client, source: Source, *, ref: str, echo: Callable[[str], None]) -> str:
     if source.kind == "local":
         echo(f"{source.id}: skipped — a local source is never pushed")
         return "skipped"

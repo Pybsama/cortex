@@ -105,16 +105,18 @@ jobs:
   windows:
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    name: sources (Windows)
+    name: sources and push (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Run the sources' suite
+      - name: Run the sources' suite, and what a push asks of a remote
         working-directory: memory
-        run: python -m unittest tests.test_sources -v
+        env:
+          PYTHONPATH: tests
+        run: python -m unittest tests.test_sources tests.test_push -v
 
   # The qdrant backend against the contract suite (ADR-016 §3.5, phase 3): in memory and embedded on
   # the three systems — a folder's lock and paths differ on each —, and against a server, a service
@@ -192,7 +194,7 @@ jobs:
         working-directory: memory
         env:
           PYTHONPATH: tests
-        run: python -m unittest tests.test_service tests.test_server tests.test_project tests.test_sources -v
+        run: python -m unittest tests.test_service tests.test_server tests.test_project tests.test_sources tests.test_push -v
       # A virtual environment's python.exe starts the interpreter as another process: what a command
       # knows of the service it started is not the service's process id.
       - name: Start the service from a virtual environment, and join it

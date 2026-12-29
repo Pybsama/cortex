@@ -108,16 +108,17 @@ class ServerTest(unittest.TestCase):
 
 
 class _Recorder(_Server):
-    """Answers as a qdrant server that takes every change, and records it."""
-    changes = []
+    """Answers as a qdrant server that takes every change, and records it. ``held``: its one collection,
+    as qdrant describes it, or ``None``."""
+    changes, held = [], None
 
     def do_PUT(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        type(self).changes.append((self.path.partition("?")[0], body))
+        type(self).changes.append((self.path, body))
         self.answer(True if self.path.count("/") == 2 else {"operation_id": 0, "status": "completed"})
 
     def do_GET(self):
-        self.answer({"exists": False})
+        self.answer({"exists": self.held is not None} if self.path.endswith("/exists") else self.held)
 
     def answer(self, result):
         payload = json.dumps({"result": result, "status": "ok", "time": 0.0}).encode()
@@ -130,19 +131,45 @@ class _Recorder(_Server):
 
 @unittest.skipIf(QdrantVectorStore is None, "qdrant-client is not installed")
 class RequestsTest(unittest.TestCase):
-    def test_a_new_collection_on_a_server_indexes_its_filters_and_takes_points_by_pages(self):
-        from cortex_core.vectors import Point
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+    INDEXES = {"kind": "keyword", "ref": "keyword", "class": "keyword", "source": {"type": "keyword", "is_tenant": True}}
+
+    def setUp(self):
+        self.recorder = type("Recorder", (_Recorder,), {"changes": []})
+        server = ThreadingHTTPServer(("127.0.0.1", 0), self.recorder)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        store = QdrantVectorStore(url=f"http://127.0.0.1:{server.server_address[1]}")
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def indexed(self, wait):
+        """The fields that were asked to be indexed, each request with ``wait``."""
+        asked = [(path, body) for path, body in self.recorder.changes if path.startswith("/collections/c/index")]
+        self.assertEqual({path for path, _ in asked}, {f"/collections/c/index?wait={wait}"} if asked else set())
+        return {body["field_name"]: body["field_schema"] for _, body in asked}
+
+    def test_a_collection_whose_creation_was_cut_short_gets_the_indexes_it_lacks(self):
+        described = {"status": "green", "optimizer_status": "ok", "segments_count": 1, "config": {
+            "params": {"vectors": {"dense": {"size": 1, "distance": "Cosine"}}},
+            "hnsw_config": {"m": 16, "ef_construct": 100, "full_scan_threshold": 10000},
+            "optimizer_config": {"deleted_threshold": 0.2, "vacuum_min_vector_number": 1000, "default_segment_number": 0,
+                                 "flush_interval_sec": 5},
+            "metadata": {"model_id": "m", "dimension": 1, "sparse": False}}}
+        for there in ((), ("kind", "source"), tuple(self.INDEXES)):
+            with self.subTest(there=there):
+                self.recorder.changes.clear()
+                self.recorder.held = {**described, "payload_schema": {
+                    name: {"data_type": "keyword", "points": 0} for name in there}}
+                QdrantVectorStore(url=self.url).ensure_collection("c", model_id="m", dimension=1, sparse=False)
+                self.assertEqual(self.indexed("false"), {name: schema for name, schema in self.INDEXES.items() if name not in there})
+                self.assertFalse([path for path, _ in self.recorder.changes if "/index" not in path])
+
+    def test_a_new_collection_on_a_server_indexes_its_filters_and_takes_points_by_pages(self):
+        from cortex_core.vectors import Point
+        store = QdrantVectorStore(url=self.url)
         store.ensure_collection("c", model_id="m", dimension=1, sparse=False)
         store.upsert("c", [Point(str(i), (1.0,), None, {}) for i in range(600)])
-        indexes = {body["field_name"]: body["field_schema"] for path, body in _Recorder.changes if path == "/collections/c/index"}
-        self.assertEqual(indexes, {"kind": "keyword", "ref": "keyword", "class": "keyword",
-                                   "source": {"type": "keyword", "is_tenant": True}})
-        pages = [len(body["points"]) for path, body in _Recorder.changes if path == "/collections/c/points"]
+        self.assertEqual(self.indexed("true"), self.INDEXES)
+        pages = [len(body["points"]) for path, body in self.recorder.changes if path.startswith("/collections/c/points")]
         self.assertEqual(pages, [256, 256, 88])
 
 

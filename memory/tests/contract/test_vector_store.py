@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -244,6 +245,13 @@ class ServerIndexesTest(unittest.TestCase):
     def test_a_server_indexes_what_searches_filter_on(self):
         store = _server()
         store.ensure_collection("c", model_id="m", dimension=2, sparse=True)
+        store.client.delete_payload_index("c", "source", wait=True)               # a creation cut short
+        store.client.delete_payload_index("c", "ref", wait=True)
+        self.assertEqual(set(store.client.get_collection("c").payload_schema), {"kind", "class"})
+        store.ensure_collection("c", model_id="m", dimension=2, sparse=True)
+        until = time.monotonic() + 10
+        while len(store.client.get_collection("c").payload_schema) < 4 and time.monotonic() < until:
+            time.sleep(0.05)                                                      # they are not waited for
         schema = store.client.get_collection("c").payload_schema
         self.assertEqual({field: found.data_type.value for field, found in schema.items()},
                          dict.fromkeys(("kind", "source", "ref", "class"), "keyword"))
