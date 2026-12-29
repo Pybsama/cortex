@@ -314,6 +314,11 @@ class WorkflowTest(unittest.TestCase):
                                            GITHUB_REPOSITORY="o/r", **env))
             return done.returncode, done.stdout, dict(line.split("=", 1) for line in outputs.read_text().splitlines())
 
+    def test_images_are_published_one_at_a_time_and_none_that_waits_is_cancelled(self):
+        job = self.text.split("\n  image:\n")[1].split("\n    steps:\n")[0]
+        self.assertIn("\n    concurrency:\n      group: memory image\n      cancel-in-progress: false\n"
+                      "      queue: max\n", job)
+
     def test_an_image_is_tagged_once_attested_and_never_pushed_twice(self):
         image = {"IMAGE": "ghcr.io/o/cortex-memory", "TAG": "0.1.0-core0.1.0"}
         inspect = 'test "$*" = "buildx imagetools inspect ghcr.io/o/cortex-memory:0.1.0-core0.1.0"'
